@@ -50,10 +50,13 @@ import { SharedExamsView } from './views/SharedExamsView';
 import { InviteTeacherDrawer } from './components/InviteTeacherDrawer';
 import inviteTeacherIcon from './assets/invitar_docente.svg';
 import sharedExamsIcon from './assets/documento_examen.svg';
+import { BlackListView } from './views/BlackListView';
+import blackListIcon from './assets/lista_negra.svg';
 
 
 type ApplicationScreen =
   | 'DASHBOARD'
+  | 'BLACKLIST'
   | 'ACADEMIC_STAFF'
   | 'PROCESSED_ROSTERS'
   | 'PROCESSED_ROSTER_DETAIL'
@@ -99,6 +102,9 @@ export default function App() {
   const [isInviteTeacherDrawerOpen, setIsInviteTeacherDrawerOpen] =
     useState(false);
 
+  const [isBlackListOpen, setIsBlackListOpen] =
+    useState(false);
+
   // Examen y aula (punto de control) elegidos para el control de acceso.
   const [accessControlTarget, setAccessControlTarget] =
     useState<{ exam: ControlExam; room: ControlExamRoom } | null>(null);
@@ -134,6 +140,7 @@ export default function App() {
     setAccessControlTarget(null);
     setIsExamSearchDrawerOpen(false);
     setIsInviteTeacherDrawerOpen(false);
+    setIsBlackListOpen(false);
 
     setIsImportDrawerOpen(false);
     setIsAssignedCoursesDrawerOpen(false);
@@ -250,6 +257,15 @@ export default function App() {
     );
   }
 
+  if (screen === 'BLACKLIST') {
+    return (
+      <BlackListView
+        onBack={() => setScreen('DASHBOARD')}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   const menuItems = [
     {
       functionCode: FUNCTION_CODES.VIEW_ASSIGNED_COURSES,
@@ -308,6 +324,16 @@ export default function App() {
         session,
         FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY,
       ),
+    },
+    {
+      functionCode: FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY,
+      label: 'Registro de infractores',
+      icon: blackListIcon,
+      iconClass: 'admin-eligibility-icon',
+      open: () => setIsBlackListOpen(true),
+      visible:
+        hasFunction(session, FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY) ||
+        hasRole(session, 'ADMIN'),
     },
     {
       functionCode: FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
@@ -445,7 +471,7 @@ export default function App() {
               type="button"
               className="admin-menu-card"
               onClick={item.open}
-              key={item.functionCode}
+              key={`${item.functionCode}-${item.label}`}
             >
               <div className="admin-menu-card-frame">
                 <img
@@ -570,6 +596,13 @@ export default function App() {
         session={session}
         onClose={() => setIsStudentEligibilityDrawerOpen(false)}
       />
+
+      {isBlackListOpen && (
+        <BlackListView
+          onBack={() => setIsBlackListOpen(false)}
+          onLogout={handleLogout}
+        />
+      )}
     </main>
   );
 }
