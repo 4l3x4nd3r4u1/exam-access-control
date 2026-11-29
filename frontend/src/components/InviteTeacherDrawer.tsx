@@ -10,6 +10,7 @@ import type { CourseGroup } from '../types/course';
 import type { InvitationExamOption } from '../types/examInvitation';
 import type { AcademicStaffMember } from '../types/staff';
 import { abbreviateExamType, formatExamType } from '../utils/examFormat';
+import { getExamStatus } from '../utils/examStatus';
 import { normalizeText } from '../utils/searchHelper';
 
 type InviteStep = 'EXAM' | 'TEACHER' | 'MESSAGE' | 'RESULT';
@@ -68,7 +69,9 @@ function InviteTeacherContent({
             myCourses.map(async (course: CourseGroup) => {
               try {
                 const exams = await examService.getScheduledExams(course.course_group_id);
-                return (exams || []).map((exam) => ({ exam, course }));
+                return (exams || [])
+                  .filter((exam) => getExamStatus(exam) !== 'FINALIZADO')
+                  .map((exam) => ({ exam, course }));
               } catch {
                 return [];
               }

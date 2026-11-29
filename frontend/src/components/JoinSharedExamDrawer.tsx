@@ -3,6 +3,7 @@ import { BottomDrawer } from './BottomDrawer';
 import { courseService } from '../services/courseService';
 import { sharedExamService } from '../services/sharedExamService';
 import { formatExamType, formatTime } from '../utils/examFormat';
+import { getExamStatus } from '../utils/examStatus';
 import type { TeacherCourse } from '../types/course';
 import type { AvailableRoom } from '../types/exam';
 import type { SharedExamItem } from '../types/sharedExam';
@@ -178,7 +179,18 @@ export function JoinSharedExamDrawer({
     return teacherCourses.every((c) => assignedIds.includes(Number(c.course_group_id)));
   }, [invitation, teacherCourses, isHostTeacher]);
 
-  const isReadOnly = isHostTeacher || areAllGroupsSavedInDatabase;
+  const isExamFinished = useMemo(() => {
+    if (!invitation?.exam?.date) return false;
+    return (
+      getExamStatus({
+        date: invitation.exam.date,
+        start_time: invitation.exam.start_time || '00:00:00',
+        end_time: invitation.exam.end_time || '23:59:59',
+      }) === 'FINALIZADO'
+    );
+  }, [invitation?.exam]);
+
+  const isReadOnly = isHostTeacher || areAllGroupsSavedInDatabase || isExamFinished;
 
   const areAllGroupsSelected = useMemo(() => {
     if (isHostTeacher) return true;
@@ -383,6 +395,32 @@ export function JoinSharedExamDrawer({
         )}
 
         <div className="se-sections-stack" style={{ padding: '0 0 12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {isExamFinished && (
+            <div
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+                color: '#334155',
+                padding: '12px 14px',
+                borderRadius: '8px',
+                fontSize: '0.84rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+              }}
+            >
+              <span style={{ fontSize: '1.25rem' }}>🔒</span>
+              <div>
+                <strong style={{ display: 'block', color: '#0f172a', marginBottom: '2px', fontSize: '0.9rem' }}>
+                  Examen finalizado (Solo lectura)
+                </strong>
+                <span>
+                  Este examen ya concluyó. La distribución de estudiantes y aulas no puede ser modificada.
+                </span>
+              </div>
+            </div>
+          )}
+
           {isHostTeacher || areAllGroupsSelected ? (
             <div
               style={{

@@ -52,6 +52,11 @@ import inviteTeacherIcon from './assets/invitar_docente.svg';
 import sharedExamsIcon from './assets/documento_examen.svg';
 import { BlackListView } from './views/BlackListView';
 import blackListIcon from './assets/lista_negra.svg';
+import { ExamReportsView } from './views/ExamReportsView';
+import examReportsIcon from './assets/icono-reporte-incidente.svg';
+import { ExamReportsSearchDrawer } from './components/ExamReportsSearchDrawer';
+import type { ControlPointExam } from './types/controlPoint';
+import { DetailedExamReportView } from './views/DetailedExamReportView';
 
 
 type ApplicationScreen =
@@ -61,8 +66,10 @@ type ApplicationScreen =
   | 'PROCESSED_ROSTERS'
   | 'PROCESSED_ROSTER_DETAIL'
   | 'SCHEDULED_EXAMS'
-|   'ENROLLED_STUDENTS'
+  | 'ENROLLED_STUDENTS'
   | 'EXAM_ACCESS_CONTROL'
+  | 'EXAM_REPORTS'
+  | 'DETAILED_EXAM_REPORTS'
   | 'CONTROL_POINTS'
   | 'CONTROL_POINT_INGRESS'
   | 'SHARED_EXAMS'; 
@@ -102,6 +109,12 @@ export default function App() {
   const [isInviteTeacherDrawerOpen, setIsInviteTeacherDrawerOpen] =
     useState(false);
 
+  const [isExamReportsDrawerOpen, setIsExamReportsDrawerOpen] =
+    useState(false);
+
+  const [selectedReportExam, setSelectedReportExam] =
+    useState<ControlPointExam | null>(null);
+
   const [isBlackListOpen, setIsBlackListOpen] =
     useState(false);
 
@@ -140,6 +153,8 @@ export default function App() {
     setAccessControlTarget(null);
     setIsExamSearchDrawerOpen(false);
     setIsInviteTeacherDrawerOpen(false);
+    setIsExamReportsDrawerOpen(false);
+    setSelectedReportExam(null);
     setIsBlackListOpen(false);
 
     setIsImportDrawerOpen(false);
@@ -191,6 +206,40 @@ export default function App() {
     return (
       <ScheduledExamsView
         courseGroup={selectedCourseGroup}
+        onBack={() => setScreen('DASHBOARD')}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (screen === 'EXAM_REPORTS') {
+    if (!selectedReportExam) {
+      return (
+        <main className="app-shell">
+          <p>No se ha seleccionado ningún examen.</p>
+          <button type="button" onClick={() => setScreen('DASHBOARD')}>
+            Volver al panel
+          </button>
+        </main>
+      );
+    }
+
+    return (
+      <ExamReportsView
+        exam={selectedReportExam}
+        onBack={() => {
+          setSelectedReportExam(null);
+          setScreen('DASHBOARD');
+          setIsExamReportsDrawerOpen(true);
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (screen === 'DETAILED_EXAM_REPORTS') {
+    return (
+      <DetailedExamReportView
         onBack={() => setScreen('DASHBOARD')}
         onLogout={handleLogout}
       />
@@ -345,6 +394,18 @@ export default function App() {
         session,
         FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
       ),
+    },
+    {
+      functionCode: FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
+      label: 'Generar reportes',
+      icon: examReportsIcon,
+      iconClass: 'admin-exams-icon',
+      open: () => setScreen('DETAILED_EXAM_REPORTS'),
+      visible:
+        hasFunction(session, FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS) ||
+        hasFunction(session, FUNCTION_CODES.LIST_COURSE_EXAMS) ||
+        hasRole(session, 'ADMIN') ||
+        hasRole(session, 'DOCENTE'),
     },
     {
       functionCode: FUNCTION_CODES.IMPORT_ROSTER,
@@ -580,6 +641,16 @@ export default function App() {
           setAccessControlTarget({ exam, room });
           setIsExamSearchDrawerOpen(false);
           setScreen('EXAM_ACCESS_CONTROL');
+        }}
+      />
+
+      <ExamReportsSearchDrawer
+        isOpen={isExamReportsDrawerOpen}
+        onClose={() => setIsExamReportsDrawerOpen(false)}
+        onSelect={(exam) => {
+          setSelectedReportExam(exam);
+          setIsExamReportsDrawerOpen(false);
+          setScreen('EXAM_REPORTS');
         }}
       />
 
