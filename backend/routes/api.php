@@ -24,6 +24,7 @@ use App\Http\Controllers\SharedExamController;
 use App\Http\Controllers\BlackListController;
 use App\Http\Controllers\ExamReportController;
 use App\Http\Controllers\DetailedExamReportController;
+use App\Http\Controllers\ExamControlPointSessionController;
 
 Route::get('/health', function () {
     return response()->json([
@@ -77,6 +78,10 @@ Route::middleware('auth.jwt')->group(function () {
         ->where('courseGroupId', '[0-9]+');
     Route::get('/rooms/available', [ExamController::class, 'availableRooms']);
     Route::get('/exams', [ExamController::class, 'all']);
+    Route::post('/exams/{examId}/control-points/{roomId}/claim', [ExamControlPointSessionController::class, 'claim'])
+        ->where(['examId' => '[0-9]+', 'roomId' => '[0-9]+']);
+    Route::post('/exams/{examId}/control-points/{roomId}/release', [ExamControlPointSessionController::class, 'release'])
+        ->where(['examId' => '[0-9]+', 'roomId' => '[0-9]+']);
     Route::post('/exam-access/check', [ExamAccessController::class, 'check']);
     Route::post('/exam-access/observations', [ExamStudentObservationController::class, 'store']);
     Route::post('/exam-access/exceptional-entry', [ExceptionalEntryController::class, 'store']);
