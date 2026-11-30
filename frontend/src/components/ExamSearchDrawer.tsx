@@ -134,7 +134,10 @@ function ExamSearchContent({
   };
 
   const selectRoom = async (room: ControlExamRoom) => {
-    if (!selectedExam || room.occupied && !room.occupied_by_me) return;
+    if (!selectedExam || (room.occupied && !room.occupied_by_me)) return;
+
+    const currentRoom = selectedExam.rooms.find((item) => item.occupied_by_me);
+    if (currentRoom && currentRoom.room_id !== room.room_id) return;
 
     setClaimingRoomId(room.room_id);
     setRoomError(null);
@@ -205,6 +208,9 @@ function ExamSearchContent({
       selectedStatus === 'EN_CURSO' &&
       (selectedExam.can_interact ??
         selectedExam.rooms.some((item) => item.can_interact));
+    const ownRoomId = selectedExam.rooms.find(
+      (room) => room.occupied_by_me,
+    )?.room_id;
 
     return (
       <div className="cg-drawer">
@@ -248,9 +254,13 @@ function ExamSearchContent({
               {selectedExam.rooms.map((room) => {
                 const occupiedByOther =
                   room.occupied === true && room.occupied_by_me !== true;
+                const blockedByOwnSession =
+                  ownRoomId !== undefined && room.room_id !== ownRoomId;
                 const isClaiming = claimingRoomId === room.room_id;
-                const occupancyLabel = room.occupied_by_me
+                const occupancyLabel = room.occupied_by_me && !blockedByOwnSession
                   ? 'En uso por ti'
+                  : blockedByOwnSession
+                    ? 'Ya ocupas otro punto'
                   : room.occupied_by?.full_name
                     ? `Ocupada por ${room.occupied_by.full_name}`
                     : occupiedByOther
@@ -261,10 +271,19 @@ function ExamSearchContent({
                   <button
                     type="button"
                     role="listitem"
-                    className={`cg-row cg-room-row${occupiedByOther ? ' is-disabled' : ''}`}
+                    className={`cg-row cg-room-row${occupiedByOther || blockedByOwnSession ? ' is-disabled' : ''}`}
                     key={room.room_id}
-                    disabled={occupiedByOther || claimingRoomId !== null}
+                    disabled={
+                      occupiedByOther ||
+                      blockedByOwnSession ||
+                      claimingRoomId !== null
+                    }
                     onClick={() => void selectRoom(room)}
+                    title={
+                      blockedByOwnSession
+                        ? 'Primero libera el punto de control que ya ocupas.'
+                        : undefined
+                    }
                   >
                     <span className="cg-row-name">{room.room_name}</span>
                     <span

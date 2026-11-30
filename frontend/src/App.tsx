@@ -255,11 +255,14 @@ export default function App() {
         room={accessControlTarget.room}
         onBack={() => {
           const target = accessControlTarget;
-          setAccessControlTarget(null);
-          setScreen('DASHBOARD');
           void examAccessService
             .releaseControlPoint(target.exam.exam_id, target.room.room_id)
-            .catch(() => undefined);
+            .catch(() => undefined)
+            .finally(() => {
+              setAccessControlTarget(null);
+              setScreen('DASHBOARD');
+              setIsExamSearchDrawerOpen(true);
+            });
         }}
       />
     );

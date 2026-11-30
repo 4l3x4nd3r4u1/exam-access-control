@@ -6,6 +6,7 @@ use App\Models\Course;
 use App\Models\CourseGroup;
 use App\Models\EmailDomain;
 use App\Models\Exam;
+use App\Models\ExamControlPointSession;
 use App\Models\ExamRoom;
 use App\Models\Room;
 use App\Models\User;
@@ -88,6 +89,28 @@ class ExamControlPointSessionTest extends TestCase
             ->assertJsonPath('data.0.rooms.0.occupied', true)
             ->assertJsonPath('data.0.rooms.0.occupied_by.user_id', $teacher->id)
             ->assertJsonPath('data.0.rooms.0.occupied_by_me', true);
+    }
+
+    public function test_exam_list_ignores_released_control_point_sessions(): void
+    {
+        [$exam, $room, $teacher] = $this->createExamWithOperator();
+
+        ExamControlPointSession::create([
+            'examen_id' => $exam->id,
+            'aula_id' => $room->id,
+            'usuario_id' => $teacher->id,
+            'inicio' => now()->subMinutes(10),
+            'fin' => now()->subMinutes(5),
+            'ultima_actividad' => now()->subMinutes(5),
+            'activo' => false,
+        ]);
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->getJson('/api/exams')
+            ->assertOk()
+            ->assertJsonPath('data.0.rooms.0.occupied', false)
+            ->assertJsonPath('data.0.rooms.0.occupied_by', null)
+            ->assertJsonPath('data.0.rooms.0.occupied_by_me', false);
     }
 
     private function createExamWithOperator(): array

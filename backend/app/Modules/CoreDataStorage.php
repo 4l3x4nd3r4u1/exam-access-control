@@ -599,7 +599,9 @@ class CoreDataStorage
                 'examType',
                 'rules',
                 'examRooms.room',
-                'controlPointSessions.user',
+                'controlPointSessions' => fn($query) => $query
+                    ->where('activo', true)
+                    ->with('user'),
             ])
             ->where('activo', true)
             ->orderBy('fecha', 'asc')
