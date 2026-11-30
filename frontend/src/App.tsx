@@ -261,7 +261,7 @@ export default function App() {
             .finally(() => {
               setAccessControlTarget(null);
               setScreen('DASHBOARD');
-              setIsExamSearchDrawerOpen(true);
+              setIsExamSearchDrawerOpen(false);
             });
         }}
       />

@@ -136,6 +136,12 @@ export function ExamAccessControlView({
   const [students, setStudents] = useState<EnrolledStudent[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
+  const handleLeave = () => {
+    if (isLeaving) return;
+    setIsLeaving(true);
+    onBack();
+  };
+
   // Descarta respuestas de búsquedas anteriores si ya se lanzó otra.
   const requestId = useRef(0);
 
@@ -538,11 +544,7 @@ export function ExamAccessControlView({
         <button
           type="button"
           className="cg-icon-button"
-          onClick={() => {
-            if (isLeaving) return;
-            setIsLeaving(true);
-            onBack();
-          }}
+          onClick={handleLeave}
           disabled={isLeaving}
           aria-label="Salir del punto de control"
           title="Salir del punto de control"
@@ -576,6 +578,15 @@ export function ExamAccessControlView({
           {room.room_name}
         </p>
       </section>
+
+      <button
+        type="button"
+        className="ec-abandon-button"
+        onClick={handleLeave}
+        disabled={isLeaving}
+      >
+        {isLeaving ? 'Liberando punto de control...' : 'Abandonar punto de control'}
+      </button>
 
       <div className="ec-tabs" role="tablist" aria-label="Tipo de control">
         <button

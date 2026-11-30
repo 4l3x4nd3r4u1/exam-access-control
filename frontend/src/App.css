@@ -4780,33 +4780,6 @@
   flex-shrink: 0;
 }
 
-.cg-release-button {
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  margin-top: 12px;
-  padding: 0 12px;
-  border: 1px solid #d0d0d0;
-  border-radius: 8px;
-  background: #fff;
-  color: #222;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.cg-release-button:hover,
-.cg-release-button:focus-visible {
-  border-color: #222;
-  outline: none;
-}
-
-.cg-release-button:disabled {
-  cursor: wait;
-  opacity: .65;
-}
-
 .cg-cancel {
   display: block;
   min-width: 112px;
@@ -5154,6 +5127,33 @@
   stroke: #222;
   stroke-width: 1.8;
   stroke-linecap: round;
+}
+
+.ec-abandon-button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin: 14px 0 0;
+  padding: 0 14px;
+  border: 1px solid #222;
+  border-radius: 9px;
+  background: #fff;
+  color: #222;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ec-abandon-button:hover,
+.ec-abandon-button:focus-visible {
+  background: #f1f1f1;
+  outline: none;
+}
+
+.ec-abandon-button:disabled {
+  cursor: wait;
+  opacity: .65;
 }
 
 .ec-search input {

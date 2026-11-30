@@ -58,7 +58,6 @@ function ExamSearchContent({
   const [status, setStatus] = useState<ControlExamStatus | typeof ALL>(ALL);
   const [year, setYear] = useState(ALL);
   const [claimingRoomId, setClaimingRoomId] = useState<string | null>(null);
-  const [releasingRoomId, setReleasingRoomId] = useState<string | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -159,49 +158,6 @@ function ExamSearchContent({
     }
   };
 
-  const releaseRoom = async (room: ControlExamRoom) => {
-    if (!selectedExam || !room.occupied_by_me) return;
-
-    setReleasingRoomId(room.room_id);
-    setRoomError(null);
-
-    try {
-      await examAccessService.releaseControlPoint(
-        selectedExam.exam_id,
-        room.room_id,
-      );
-
-      const clearRoom = (exam: ControlExam): ControlExam => ({
-        ...exam,
-        rooms: exam.rooms.map((item) =>
-          item.room_id === room.room_id
-            ? {
-                ...item,
-                occupied: false,
-                occupied_by: null,
-                occupied_by_me: false,
-              }
-            : item,
-        ),
-      });
-
-      setExams((current) =>
-        current.map((exam) =>
-          exam.exam_id === selectedExam.exam_id ? clearRoom(exam) : exam,
-        ),
-      );
-      setSelectedExam((current) => (current ? clearRoom(current) : current));
-    } catch (requestError: unknown) {
-      setRoomError(
-        requestError instanceof Error
-          ? requestError.message
-          : 'No se pudo liberar el punto de control.',
-      );
-    } finally {
-      setReleasingRoomId(null);
-    }
-  };
-
   if (selectedExam) {
     const selectedStatus = getExamStatus(selectedExam);
     const canSelectRoom =
@@ -298,21 +254,6 @@ function ExamSearchContent({
                 );
               })}
             </div>
-            {selectedExam.rooms.some((room) => room.occupied_by_me) && (
-              <button
-                type="button"
-                className="cg-release-button"
-                disabled={releasingRoomId !== null}
-                onClick={() => {
-                  const currentRoom = selectedExam.rooms.find(
-                    (room) => room.occupied_by_me,
-                  );
-                  if (currentRoom) void releaseRoom(currentRoom);
-                }}
-              >
-                {releasingRoomId ? 'Liberando...' : 'Liberar mi punto de control'}
-              </button>
-            )}
           </>
         )}
 
