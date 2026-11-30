@@ -4717,6 +4717,23 @@
   white-space: nowrap;
 }
 
+.cg-room-row {
+  min-height: 34px;
+}
+
+.cg-room-state {
+  max-width: 150px;
+  overflow: hidden;
+  color: #16803c;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cg-room-state.is-occupied {
+  color: #777;
+}
+
 .cg-row:disabled,
 .cg-row.is-disabled {
   cursor: default;

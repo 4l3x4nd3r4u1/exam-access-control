@@ -22,6 +22,7 @@ import { StudentEligibilityDrawer } from './components/StudentEligibilityDrawer'
 import { ExamSearchDrawer } from './components/ExamSearchDrawer';
 
 import { authService, hasFunction, hasRole } from './services/authService';
+import { examAccessService } from './services/examAccessService';
 
 import { FUNCTION_CODES } from './types/auth';
 import type { UserSession } from './types/auth';
@@ -253,8 +254,12 @@ export default function App() {
         exam={accessControlTarget.exam}
         room={accessControlTarget.room}
         onBack={() => {
+          const target = accessControlTarget;
           setAccessControlTarget(null);
           setScreen('DASHBOARD');
+          void examAccessService
+            .releaseControlPoint(target.exam.exam_id, target.room.room_id)
+            .catch(() => undefined);
         }}
       />
     );

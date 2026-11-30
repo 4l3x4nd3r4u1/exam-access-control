@@ -3,6 +3,7 @@ import { apiRequest } from './apiClient';
 import type {
   ControlExam,
   ControlExamsResponse,
+  ControlPointSessionResponse,
   DuringExamResponse,
   EntryCheckResponse,
 } from '../types/examAccess';
@@ -20,6 +21,26 @@ export const examAccessService = {
   async getExams(): Promise<ControlExam[]> {
     const response = await apiRequest<ControlExamsResponse>('/exams');
     return Array.isArray(response.data) ? response.data : [];
+  },
+
+  claimControlPoint(
+    examId: string | number,
+    roomId: string | number,
+  ): Promise<ControlPointSessionResponse> {
+    return apiRequest<ControlPointSessionResponse>(
+      `/exams/${Number(examId)}/control-points/${Number(roomId)}/claim`,
+      jsonPost({}),
+    );
+  },
+
+  releaseControlPoint(
+    examId: string | number,
+    roomId: string | number,
+  ): Promise<ControlPointSessionResponse> {
+    return apiRequest<ControlPointSessionResponse>(
+      `/exams/${Number(examId)}/control-points/${Number(roomId)}/release`,
+      jsonPost({}),
+    );
   },
 
   /** Verifica y REGISTRA el ingreso (tiene efectos: no llamar al teclear). */

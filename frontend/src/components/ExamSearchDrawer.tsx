@@ -57,6 +57,8 @@ function ExamSearchContent({
   const [type, setType] = useState(ALL);
   const [status, setStatus] = useState<ControlExamStatus | typeof ALL>(ALL);
   const [year, setYear] = useState(ALL);
+  const [claimingRoomId, setClaimingRoomId] = useState<string | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -126,7 +128,31 @@ function ExamSearchContent({
 
   const closeDrawer = () => {
     setSelectedExam(null);
+    setRoomError(null);
     onClose();
+  };
+
+  const selectRoom = async (room: ControlExamRoom) => {
+    if (!selectedExam || room.occupied && !room.occupied_by_me) return;
+
+    setClaimingRoomId(room.room_id);
+    setRoomError(null);
+
+    try {
+      await examAccessService.claimControlPoint(
+        selectedExam.exam_id,
+        room.room_id,
+      );
+      onSelect(selectedExam, room);
+    } catch (requestError: unknown) {
+      setRoomError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'No se pudo ocupar el punto de control.',
+      );
+    } finally {
+      setClaimingRoomId(null);
+    }
   };
 
   if (selectedExam) {
@@ -142,7 +168,10 @@ function ExamSearchContent({
           <button
             type="button"
             className="cg-back-button"
-            onClick={() => setSelectedExam(null)}
+            onClick={() => {
+              setRoomError(null);
+              setSelectedExam(null);
+            }}
             aria-label="Volver a la lista de exámenes"
           >
             ←
@@ -166,20 +195,45 @@ function ExamSearchContent({
               <span>Selecciona un punto de control</span>
               <strong>{selectedExam.rooms.length}</strong>
             </div>
+            {roomError && (
+              <p className="cg-feedback cg-error" role="alert">
+                {roomError}
+              </p>
+            )}
             <div className="cg-list" role="list" aria-label="Puntos de control">
-              {selectedExam.rooms.map((room) => (
-                <button
-                  type="button"
-                  role="listitem"
-                  className="cg-row"
-                  key={room.room_id}
-                  onClick={() => onSelect(selectedExam, room)}
-                >
-                  <span className="cg-row-name">{room.room_name}</span>
-                  <span className="cg-chip">Punto de control</span>
-                  <span className="cg-mine-arrow" aria-hidden="true">›</span>
-                </button>
-              ))}
+              {selectedExam.rooms.map((room) => {
+                const occupiedByOther =
+                  room.occupied === true && room.occupied_by_me !== true;
+                const isClaiming = claimingRoomId === room.room_id;
+                const occupancyLabel = room.occupied_by_me
+                  ? 'En uso por ti'
+                  : room.occupied_by?.full_name
+                    ? `Ocupada por ${room.occupied_by.full_name}`
+                    : occupiedByOther
+                      ? 'Ocupada'
+                      : 'Libre';
+
+                return (
+                  <button
+                    type="button"
+                    role="listitem"
+                    className={`cg-row cg-room-row${occupiedByOther ? ' is-disabled' : ''}`}
+                    key={room.room_id}
+                    disabled={occupiedByOther || claimingRoomId !== null}
+                    onClick={() => void selectRoom(room)}
+                  >
+                    <span className="cg-row-name">{room.room_name}</span>
+                    <span
+                      className={`cg-room-state${occupiedByOther ? ' is-occupied' : ''}`}
+                    >
+                      {occupancyLabel}
+                    </span>
+                    <span className="cg-mine-arrow" aria-hidden="true">
+                      {isClaiming ? '…' : room.occupied_by_me ? '✓' : '›'}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </>
         )}
@@ -302,7 +356,10 @@ function ExamSearchContent({
                       ? 'No tienes autorización para controlar este examen.'
                       : 'Solo se pueden controlar exámenes en curso.'
                 }
-                onClick={() => setSelectedExam(exam)}
+                onClick={() => {
+                  setRoomError(null);
+                  setSelectedExam(exam);
+                }}
               >
                 <span className="cg-row-name">{exam.subject_name}</span>
                 <span className="cg-chip">G{exam.group}</span>

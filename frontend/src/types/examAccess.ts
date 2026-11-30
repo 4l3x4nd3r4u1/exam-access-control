@@ -5,6 +5,13 @@ export interface ControlExamRoom {
   assistant_id: number | null;
   /** El usuario autenticado puede usar esta aula como punto de control. */
   can_interact: boolean;
+  occupied?: boolean;
+  occupied_by?: {
+    user_id: number;
+    full_name: string | null;
+    since: string | null;
+  } | null;
+  occupied_by_me?: boolean;
 }
 
 export interface ControlExam {
@@ -25,6 +32,25 @@ export interface ControlExam {
 export interface ControlExamsResponse {
   success: boolean;
   data: ControlExam[];
+  message: string;
+}
+
+export interface ControlPointSessionResponse {
+  success: boolean;
+  data: {
+    session: {
+      id: number;
+      exam_id: number;
+      room_id: number;
+      room_name: string | null;
+      operator_id: number;
+      operator_name: string | null;
+      started_at: string;
+      ended_at: string | null;
+      last_activity_at: string;
+      active: boolean;
+    };
+  };
   message: string;
 }
 
