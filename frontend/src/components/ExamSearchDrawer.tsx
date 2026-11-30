@@ -19,6 +19,7 @@ interface ExamSearchDrawerProps {
 }
 
 const ALL = '';
+const CONTROL_POINT_REFRESH_MS = 3000;
 
 /** Tipos de examen del filtro, en el orden de tipo.png. */
 const EXAM_TYPE_OPTIONS = [
@@ -62,27 +63,53 @@ function ExamSearchContent({
 
   useEffect(() => {
     let isMounted = true;
+    let isRequestInFlight = false;
+    let isInitialLoad = true;
 
-    examAccessService
-      .getExams()
-      .then((items) => {
-        if (isMounted) setExams(items);
-      })
-      .catch((requestError: unknown) => {
-        if (isMounted) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : 'No se pudo cargar la lista de exámenes.',
-          );
-        }
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
+    const loadExams = () => {
+      if (isRequestInFlight) return;
+      isRequestInFlight = true;
+
+      examAccessService
+        .getExams()
+        .then((items) => {
+          if (!isMounted) return;
+
+          setExams(items);
+          setSelectedExam((current) => {
+            if (!current) return current;
+
+            return (
+              items.find((exam) => exam.exam_id === current.exam_id) ?? current
+            );
+          });
+          setError(null);
+        })
+        .catch((requestError: unknown) => {
+          if (isMounted && isInitialLoad) {
+            setError(
+              requestError instanceof Error
+                ? requestError.message
+                : 'No se pudo cargar la lista de exámenes.',
+            );
+          }
+        })
+        .finally(() => {
+          isRequestInFlight = false;
+          if (isMounted && isInitialLoad) setIsLoading(false);
+          isInitialLoad = false;
+        });
+    };
+
+    loadExams();
+    const refreshTimer = window.setInterval(
+      loadExams,
+      CONTROL_POINT_REFRESH_MS,
+    );
 
     return () => {
       isMounted = false;
+      window.clearInterval(refreshTimer);
     };
   }, []);
 
