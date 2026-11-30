@@ -209,6 +209,11 @@ class User extends Authenticatable implements JWTSubject
         return $this->hasOne(Student::class, 'usuario_id');
     }
 
+    public function controlPointSessions(): HasMany
+    {
+        return $this->hasMany(ExamControlPointSession::class, 'usuario_id');
+    }
+
     public function estudiante(): HasOne
     {
         return $this->student();

@@ -68,6 +68,11 @@ class Exam extends Model
         return $this->hasMany(ExamStudent::class, 'examen_id');
     }
 
+    public function controlPointSessions(): HasMany
+    {
+        return $this->hasMany(ExamControlPointSession::class, 'examen_id');
+    }
+
     public function invitations(): HasMany
     {
         return $this->hasMany(ExamInvitation::class, 'examen_id');
