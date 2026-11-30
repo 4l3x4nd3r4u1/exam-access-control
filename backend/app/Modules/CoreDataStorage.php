@@ -599,6 +599,7 @@ class CoreDataStorage
                 'examType',
                 'rules',
                 'examRooms.room',
+                'controlPointSessions.user',
             ])
             ->where('activo', true)
             ->orderBy('fecha', 'asc')
@@ -608,16 +609,32 @@ class CoreDataStorage
                 $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
                 $isExamAssistant = $exam->examRooms->contains(fn($er) => (int) $er->auxiliar_id === $authenticatedUserId);
                 $canInteract = $isExamTeacher || $isExamAssistant;
+                $activeSessions = $exam->controlPointSessions->keyBy('aula_id');
 
                 $rooms = $exam->examRooms
-                    ->map(fn(ExamRoom $examRoom) => new AllExamRoomSummary(
-                        roomId: (string) $examRoom->aula_id,
-                        roomName: (string) ($examRoom->room?->nombre ?? ''),
-                        assistantId: $examRoom->auxiliar_id !== null
-                            ? (int) $examRoom->auxiliar_id
-                            : null,
-                        canInteract: $canInteract,
-                    ))
+                    ->map(function (ExamRoom $examRoom) use (
+                        $activeSessions,
+                        $authenticatedUserId,
+                        $canInteract
+                    ) {
+                        $session = $activeSessions->get($examRoom->aula_id);
+
+                        return new AllExamRoomSummary(
+                            roomId: (string) $examRoom->aula_id,
+                            roomName: (string) ($examRoom->room?->nombre ?? ''),
+                            assistantId: $examRoom->auxiliar_id !== null
+                                ? (int) $examRoom->auxiliar_id
+                                : null,
+                            canInteract: $canInteract,
+                            currentOperatorId: $session?->usuario_id !== null
+                                ? (int) $session->usuario_id
+                                : null,
+                            currentOperatorName: $session?->user?->nombre,
+                            occupiedSince: $session?->inicio?->toIso8601String(),
+                            occupiedByMe: $session?->usuario_id !== null
+                                && (int) $session->usuario_id === $authenticatedUserId,
+                        );
+                    })
                     ->values()
                     ->all();
 

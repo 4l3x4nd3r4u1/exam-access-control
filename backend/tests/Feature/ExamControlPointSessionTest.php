@@ -72,6 +72,24 @@ class ExamControlPointSessionTest extends TestCase
             ->assertJsonPath('data.session.operator_id', $assistant->id);
     }
 
+    public function test_exam_list_includes_the_active_control_point_operator(): void
+    {
+        [$exam, $room, $teacher] = $this->createExamWithOperator();
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->postJson("/api/exams/{$exam->id}/control-points/{$room->id}/claim")
+            ->assertCreated();
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->getJson('/api/exams')
+            ->assertOk()
+            ->assertJsonPath('data.0.can_interact', true)
+            ->assertJsonPath('data.0.rooms.0.room_id', (string) $room->id)
+            ->assertJsonPath('data.0.rooms.0.occupied', true)
+            ->assertJsonPath('data.0.rooms.0.occupied_by.user_id', $teacher->id)
+            ->assertJsonPath('data.0.rooms.0.occupied_by_me', true);
+    }
+
     private function createExamWithOperator(): array
     {
         $emailDomain = EmailDomain::first();
