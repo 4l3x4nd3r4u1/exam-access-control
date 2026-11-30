@@ -1851,12 +1851,17 @@ class CoreDataStorage
             );
         }
 
+        $sample = substr($content, 0, 4096);
+        $semicolons = substr_count($sample, ';');
+        $commas = substr_count($sample, ',');
+        $delimiter = ($semicolons > $commas) ? ';' : ',';
+
         $stream = fopen('php://memory', 'r+');
         fwrite($stream, $content);
         rewind($stream);
 
         $rows = [];
-        while (($row = fgetcsv($stream, escape: "\\")) !== false) {
+        while (($row = fgetcsv($stream, separator: $delimiter, escape: "\\")) !== false) {
             $rows[] = $row;
         }
         fclose($stream);
@@ -1901,7 +1906,463 @@ class CoreDataStorage
             return $this->processLegacyFlatCsv($rows, $firstHeaderMap);
         }
 
+        if ($this->isOfficialSisFormat($rows)) {
+            return $this->processOfficialSisCsv($rows);
+        }
+
         return $this->processTemplateCsv($rows);
+    }
+
+    /**
+     * Detects if the rows correspond to the official WebSIS UMSS sheet format.
+     *
+     * In this format:
+     * - The student table has separate 'Apellidos' and 'Nombres' columns (unlike template or legacy flat).
+     *
+     * @param array<array<string|null>> $rows
+     */
+    private function isOfficialSisFormat(array $rows): bool
+    {
+        $maxScan = min(count($rows), 40);
+
+        for ($i = 0; $i < $maxScan; $i++) {
+            $row = $rows[$i];
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            $hasApellidos = false;
+            $hasNombres = false;
+
+            foreach ($row as $cell) {
+                $c = strtolower(trim((string)$cell));
+                if (str_contains($c, 'apellido')) {
+                    $hasApellidos = true;
+                }
+                if (str_contains($c, 'nombre') && !str_contains($c, 'nombre_completo') && !str_contains($c, 'nombre completo') && !str_contains($c, 'materia')) {
+                    $hasNombres = true;
+                }
+            }
+
+            if ($hasApellidos && $hasNombres) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Processes official WebSIS UMSS format CSV or Excel containing header metadata block
+     * and a student table with columns like (#, Estudiante, Apellidos, Nombres, Carrera, etc.).
+     *
+     * @param array<array<string|null>> $rows
+     */
+    private function processOfficialSisCsv(array $rows): ImportSummary
+    {
+        $teacherName = null;
+        $teacherCode = null;
+        $subjectName = null;
+        $subjectCode = null;
+        $groupCode = null;
+        $academicTerm = null;
+        $tableHeaderIndex = null;
+        $studentHeaderMap = [];
+
+        // 1. Scan rows to extract metadata and locate student table header
+        foreach ($rows as $index => $row) {
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            // Check if this row is the student table header
+            $hasApellidos = false;
+            $hasNombres = false;
+            foreach ($row as $cell) {
+                $c = strtolower(trim((string)$cell));
+                if (str_contains($c, 'apellido')) {
+                    $hasApellidos = true;
+                }
+                if (str_contains($c, 'nombre') && !str_contains($c, 'nombre_completo') && !str_contains($c, 'nombre completo') && !str_contains($c, 'materia')) {
+                    $hasNombres = true;
+                }
+            }
+
+            if ($hasApellidos && $hasNombres) {
+                $tableHeaderIndex = $index;
+                $studentHeaderMap = $this->mapHeaders($row);
+                break;
+            }
+
+            // Otherwise, extract metadata from this row
+            $nonEmptyCells = array_filter(array_map('trim', array_map('strval', $row)));
+            $lineText = implode(' ', $nonEmptyCells);
+
+            // Docente: LETICIA BLANCO COCA (199300045)
+            if ($teacherName === null && preg_match('/Docente:\s*([^(\n\r]+?)(?:\s*\(([0-9]+)\))?(?:\s*$|\s{2,})/iu', $lineText, $mDoc)) {
+                $teacherName = trim($mDoc[1]);
+                if (!empty($mDoc[2])) {
+                    $teacherCode = trim($mDoc[2]);
+                }
+            }
+
+            // Materia: ELEM. DE PROGRAMACION Y ESTRUC. DE DATOS (2010003)
+            if ($subjectName === null && preg_match('/Materia:\s*([^(\n\r]+?)(?:\s*\(([0-9A-Za-z_-]+)\))?(?:\s*$|\s{2,})/iu', $lineText, $mMat)) {
+                $subjectName = trim($mMat[1]);
+                if (!empty($mMat[2])) {
+                    $subjectCode = trim($mMat[2]);
+                }
+            }
+
+            // Grupo: 2 Tipo: T Mod: N Gestión: 2/2026
+            if ($groupCode === null && preg_match('/Grupo:\s*([A-Za-z0-9]+)/iu', $lineText, $mGrp)) {
+                $groupCode = trim($mGrp[1]);
+            }
+
+            // Gestión: 2/2026
+            if ($academicTerm === null && preg_match('/Gesti[oó]n:\s*([0-9]+\/[0-9]+|[0-9]{4}-[0-9]+|[0-9]{4})/iu', $lineText, $mGes)) {
+                $academicTerm = trim($mGes[1]);
+            }
+        }
+
+        // Validate table header presence
+        if ($tableHeaderIndex === null) {
+            return new ImportSummary(
+                totalProcessed: 0,
+                successful: 0,
+                skipped: 0,
+                observations: ['No se encontró la cabecera de la tabla de estudiantes con columnas de Apellidos y Nombres.'],
+                isSuccessful: false,
+                failedRows: []
+            );
+        }
+
+        // Identify column indices for student fields
+        $sisCol = null;
+        $apellidosCol = null;
+        $nombresCol = null;
+
+        foreach ($studentHeaderMap as $hdr => $idx) {
+            if ($sisCol === null && (str_contains($hdr, 'estudiant') || str_contains($hdr, 'sis') || $hdr === 'cod')) {
+                $sisCol = $idx;
+            }
+            if ($apellidosCol === null && str_contains($hdr, 'apellido')) {
+                $apellidosCol = $idx;
+            }
+            if ($nombresCol === null && str_contains($hdr, 'nombre')) {
+                $nombresCol = $idx;
+            }
+        }
+
+        // Fallbacks for column positions if headers were slightly off
+        if ($sisCol === null && isset($rows[$tableHeaderIndex][1])) {
+            $sisCol = 1;
+        }
+        if ($apellidosCol === null && isset($rows[$tableHeaderIndex][2])) {
+            $apellidosCol = 2;
+        }
+        if ($nombresCol === null && isset($rows[$tableHeaderIndex][3])) {
+            $nombresCol = 3;
+        }
+
+        $totalProcessed = 0;
+        $skipped = 0;
+        $observations = [];
+        $failedRows = [];
+        $validRows = [];
+
+        // 2. Iterate and parse student rows
+        for ($i = $tableHeaderIndex + 1; $i < count($rows); $i++) {
+            $row = $rows[$i];
+            $rowNumber = $i + 1;
+
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            $sisRaw = ($sisCol !== null && isset($row[$sisCol])) ? trim((string)$row[$sisCol]) : '';
+            $apellidos = ($apellidosCol !== null && isset($row[$apellidosCol])) ? trim((string)$row[$apellidosCol]) : '';
+            $nombres = ($nombresCol !== null && isset($row[$nombresCol])) ? trim((string)$row[$nombresCol]) : '';
+
+            // If there is no student identity (no SIS and no names), skip this empty or formatting row
+            if (empty($sisRaw) && empty($apellidos) && empty($nombres)) {
+                continue;
+            }
+
+            // Filter out footer/summary lines commonly at the bottom of SIS sheets
+            $rowStr = implode(' ', array_filter(array_map('trim', array_map('strval', $row))));
+            if (preg_match('/(total|aprobado|reprobado|abandono|firma|nota|resumen|carreras|licenciatura|promedio|observaci|fecha)/iu', $rowStr)) {
+                continue;
+            }
+
+            if (!is_numeric($sisRaw)) {
+                // If it has no student names either, it's just trailing non-student text or empty cells
+                if (empty($apellidos) && empty($nombres)) {
+                    continue;
+                }
+
+                $totalProcessed++;
+                $skipped++;
+                $failedRows[] = [
+                    'rowNumber' => $rowNumber,
+                    'reason' => 'Código SIS inválido o ausente.',
+                    'data' => [
+                        'codigo_sis' => $sisRaw,
+                        'apellidos' => $apellidos,
+                        'nombres' => $nombres,
+                    ],
+                ];
+                $observations[] = "Row {$rowNumber}: Código SIS inválido o ausente.";
+                continue;
+            }
+
+            $fullName = trim($apellidos . ' ' . $nombres);
+            if (empty($fullName)) {
+                $totalProcessed++;
+                $skipped++;
+                $failedRows[] = [
+                    'rowNumber' => $rowNumber,
+                    'reason' => 'Faltan nombres o apellidos del estudiante.',
+                    'data' => [
+                        'codigo_sis' => $sisRaw,
+                        'apellidos' => $apellidos,
+                        'nombres' => $nombres,
+                    ],
+                ];
+                $observations[] = "Row {$rowNumber}: Faltan nombres o apellidos del estudiante.";
+                continue;
+            }
+
+            $totalProcessed++;
+            $validRows[] = [
+                'rowNumber' => $rowNumber,
+                'studentKey' => $sisRaw,
+                'apellidos' => $apellidos,
+                'nombres' => $nombres,
+                'fullName' => $fullName,
+            ];
+        }
+
+        // Apply defaults if any metadata was missing
+        $finalSubjectCode = $subjectCode ?: ($subjectName ? strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', $subjectName), 0, 10)) : 'MAT-SIS');
+        $finalSubjectName = $subjectName ?: $finalSubjectCode;
+        $finalGroupCode = $groupCode ?: '1';
+        $finalAcademicTerm = $academicTerm ?: '2/2026';
+        $finalTeacherName = $teacherName ?: 'Docente UMSS';
+
+        $extractedMetadata = [
+            'teacherName' => $finalTeacherName,
+            'teacherEmail' => null,
+            'subjectCode' => $finalSubjectCode,
+            'subjectName' => $finalSubjectName,
+            'groupCode' => $finalGroupCode,
+            'academicTerm' => $finalAcademicTerm,
+        ];
+
+        if (empty($validRows)) {
+            return new ImportSummary(
+                totalProcessed: $totalProcessed,
+                successful: 0,
+                skipped: $skipped,
+                observations: !empty($observations) ? $observations : ['No se encontraron estudiantes válidos en la planilla.'],
+                isSuccessful: false,
+                failedRows: $failedRows,
+                metadata: $extractedMetadata
+            );
+        }
+
+        // 3. Database Persistence in Transaction
+        $successful = 0;
+        try {
+            DB::transaction(function () use (
+                $finalSubjectCode,
+                $finalSubjectName,
+                $finalGroupCode,
+                $finalAcademicTerm,
+                $finalTeacherName,
+                $teacherCode,
+                $validRows,
+                &$extractedMetadata
+            ) {
+                // Find or register Course
+                $materia = Course::where('sigla', $finalSubjectCode)
+                    ->orWhere('nombre', $finalSubjectName)
+                    ->first();
+
+                if (!$materia) {
+                    $materia = Course::create([
+                        'sigla' => $finalSubjectCode,
+                        'nombre' => $finalSubjectName,
+                        'activo' => true,
+                    ]);
+                }
+
+                // Resolve Teacher
+                $teacher = null;
+                if (!empty($finalTeacherName)) {
+                    $teacher = User::whereHas('roles', fn($q) => $q->where('rol.nombre', 'DOCENTE'))
+                        ->where('nombre', 'LIKE', '%' . $finalTeacherName . '%')
+                        ->first()
+                        ?? User::where('nombre', 'LIKE', '%' . $finalTeacherName . '%')->first();
+                }
+
+                if (!$teacher && !empty($teacherCode)) {
+                    $teacher = User::where('ci', $teacherCode)->first();
+                }
+
+                if (!$teacher && auth()->check()) {
+                    $auth = auth()->user();
+                    if ($auth && $auth->roles()->where('rol.nombre', 'DOCENTE')->exists()) {
+                        $teacher = $auth;
+                    }
+                }
+
+                if (!$teacher) {
+                    $docenteEmailDomain = EmailDomain::where('dominio', '@fcyt.umss.edu.bo')->value('id')
+                        ?? EmailDomain::where('dominio', '@umss.edu.bo')->value('id')
+                        ?? EmailDomain::first()?->id;
+
+                    $cleanParts = preg_split('/\s+/', strtolower(trim($finalTeacherName)));
+                    $slug = (count($cleanParts) >= 2)
+                        ? $cleanParts[0] . '.' . $cleanParts[1]
+                        : ($teacherCode ? 'docente.' . $teacherCode : 'docente.' . uniqid());
+                    $slug = preg_replace('/[^a-z0-9._-]/', '', $slug);
+                    $generatedEmail = $slug . '@fcyt.umss.edu.bo';
+
+                    if (User::where('email', $generatedEmail)->exists()) {
+                        $generatedEmail = $slug . '.' . ($teacherCode ?: rand(100, 999)) . '@fcyt.umss.edu.bo';
+                    }
+
+                    $teacher = User::create([
+                        'nombre' => $finalTeacherName,
+                        'email' => $generatedEmail,
+                        'contrasena' => bcrypt('password123'),
+                        'activo' => true,
+                        'ci' => $teacherCode ?: null,
+                        'email_id' => $docenteEmailDomain,
+                    ]);
+
+                    $rolDocente = Role::where('nombre', 'DOCENTE')->first();
+                    if ($rolDocente) {
+                        $teacher->roles()->syncWithoutDetaching([$rolDocente->id => [
+                            'activo' => true,
+                            'fecha_asignacion' => now(),
+                        ]]);
+                    }
+                }
+
+                $extractedMetadata['teacherEmail'] = $teacher->email;
+                $extractedMetadata['teacherName'] = $teacher->nombre;
+
+                // Create or update CourseGroup
+                $materiaGrupo = CourseGroup::updateOrCreate(
+                    [
+                        'materia_id' => $materia->id,
+                        'grupo' => strtoupper(trim($finalGroupCode)),
+                        'gestion' => trim($finalAcademicTerm),
+                    ],
+                    [
+                        'docente_id' => $teacher->id,
+                        'activo' => true,
+                    ]
+                );
+
+                // Enrollment status
+                $estadoHabilitado = EnrollmentStatus::firstOrCreate(
+                    ['nombre' => 'HABILITADO'],
+                    ['descripcion' => 'Estudiante habilitado para rendir examen']
+                );
+
+                $estudianteEmailId = EmailDomain::where('dominio', '@est.umss.edu')->value('id');
+                $rolEstudiante = Role::where('nombre', 'ESTUDIANTE')->first();
+                $defaultPasswordHash = bcrypt('password123');
+
+                $sisKeys = array_map(fn($r) => (int)$r['studentKey'], $validRows);
+                $existingStudents = Student::with('user')
+                    ->whereIn('codigo_sis', $sisKeys)
+                    ->get()
+                    ->keyBy('codigo_sis');
+
+                foreach ($validRows as $item) {
+                    $sisInt = (int)$item['studentKey'];
+                    $fullName = $item['fullName'];
+
+                    $existingStudent = $existingStudents->get($sisInt);
+
+                    if ($existingStudent && $existingStudent->user) {
+                        $usuarioEstudiante = $existingStudent->user;
+                        if (!empty($fullName) && $usuarioEstudiante->nombre !== $fullName) {
+                            $usuarioEstudiante->nombre = $fullName;
+                        }
+                        // If CI was previously set to SIS code during earlier testing, reset it to null
+                        if ($usuarioEstudiante->ci === (string)$sisInt || $usuarioEstudiante->ci === 'SIS-' . $sisInt) {
+                            $usuarioEstudiante->ci = null;
+                        }
+                        $usuarioEstudiante->save();
+                    } else {
+                        $email = $sisInt . '@est.umss.edu';
+                        $usuarioEstudiante = User::where('email', $email)->first();
+
+                        if (!$usuarioEstudiante) {
+                            $usuarioEstudiante = User::create([
+                                'nombre' => $fullName,
+                                'email' => $email,
+                                'contrasena' => $defaultPasswordHash,
+                                'activo' => true,
+                                'ci' => null,
+                                'email_id' => $estudianteEmailId,
+                            ]);
+                        } else {
+                            if ($usuarioEstudiante->ci === (string)$sisInt || $usuarioEstudiante->ci === 'SIS-' . $sisInt) {
+                                $usuarioEstudiante->ci = null;
+                                $usuarioEstudiante->save();
+                            }
+                        }
+
+                        Student::updateOrCreate(
+                            ['codigo_sis' => $sisInt],
+                            ['usuario_id' => $usuarioEstudiante->id]
+                        );
+                    }
+
+                    if ($rolEstudiante) {
+                        $usuarioEstudiante->roles()->syncWithoutDetaching([$rolEstudiante->id => [
+                            'activo' => true,
+                            'fecha_asignacion' => now(),
+                        ]]);
+                    }
+
+                    DB::table('inscripcion')->updateOrInsert(
+                        [
+                            'usuario_id' => $usuarioEstudiante->id,
+                            'materia_grupo_id' => $materiaGrupo->id,
+                        ],
+                        [
+                            'estado_inscripcion_id' => $estadoHabilitado->id,
+                            'motivo_inhabilitacion' => null,
+                            'fecha_inscripcion' => now(),
+                            'updated_at' => now(),
+                        ]
+                    );
+                }
+            });
+
+            $successful = count($validRows);
+        } catch (\Throwable $e) {
+            $skipped += count($validRows);
+            $observations[] = "Error al persistir la nómina en base de datos: " . $e->getMessage();
+            $successful = 0;
+        }
+
+        return new ImportSummary(
+            totalProcessed: $totalProcessed,
+            successful: $successful,
+            skipped: $skipped,
+            observations: $observations,
+            isSuccessful: $successful > 0,
+            failedRows: $failedRows,
+            metadata: $extractedMetadata
+        );
     }
 
     /**
@@ -2374,6 +2835,7 @@ class CoreDataStorage
         try {
             DB::transaction(function () use ($validRows) {
                 $now = now();
+                $defaultPasswordHash = bcrypt('password123');
 
                 $teacherEmails = array_values(array_unique(array_map(
                     fn($item) => strtolower(trim($item['rowData']['email_docente'])),
@@ -2669,11 +3131,20 @@ class CoreDataStorage
         try {
             file_put_contents($temporaryPath, $fileData->content);
 
-            $reader = IOFactory::createReader($readerType);
-            $reader->setReadDataOnly(true);
-            $spreadsheet = $reader->load($temporaryPath);
-            $rows = $spreadsheet->getActiveSheet()->toArray(null, true, true, false);
-            $spreadsheet->disconnectWorksheets();
+            $rows = [];
+            try {
+                $reader = IOFactory::createReader($readerType);
+                $reader->setReadDataOnly(true);
+                $spreadsheet = $reader->load($temporaryPath);
+                $rows = $spreadsheet->getActiveSheet()->toArray(null, true, true, false);
+                $spreadsheet->disconnectWorksheets();
+            } catch (\Throwable $readEx) {
+                // Fallback to native zip/xml parser in environments where is_readable() is restricted
+                $rows = $this->parseXlsxNative($temporaryPath);
+                if (empty($rows)) {
+                    throw $readEx;
+                }
+            }
 
             // Se convierte la hoja a CSV en memoria para reutilizar exactamente
             // la misma detección de metadatos, validación y persistencia del CSV.
@@ -2702,6 +3173,83 @@ class CoreDataStorage
         } finally {
             @unlink($temporaryPath);
         }
+    }
+
+    /**
+     * Fallback parser for XLSX files when PhpSpreadsheet reader is restricted.
+     *
+     * @return array<array<string>>
+     */
+    private function parseXlsxNative(string $path): array
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            return [];
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($path) !== true) {
+            return [];
+        }
+
+        $sharedStrings = [];
+        $ssXml = $zip->getFromName('xl/sharedStrings.xml');
+        if ($ssXml !== false) {
+            $xml = simplexml_load_string($ssXml);
+            if ($xml !== false && isset($xml->si)) {
+                foreach ($xml->si as $si) {
+                    if (isset($si->t)) {
+                        $sharedStrings[] = (string)$si->t;
+                    } elseif (isset($si->r)) {
+                        $text = '';
+                        foreach ($si->r as $r) {
+                            $text .= (string)$r->t;
+                        }
+                        $sharedStrings[] = $text;
+                    } else {
+                        $sharedStrings[] = '';
+                    }
+                }
+            }
+        }
+
+        $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+        $rows = [];
+        if ($sheetXml !== false) {
+            $xml = simplexml_load_string($sheetXml);
+            if ($xml !== false && isset($xml->sheetData)) {
+                foreach ($xml->sheetData->row as $row) {
+                    $rowCells = [];
+                    foreach ($row->c as $c) {
+                        $ref = (string)$c['r'];
+                        preg_match('/^([A-Z]+)/', $ref, $m);
+                        $colLetters = $m[1] ?? 'A';
+                        $colIdx = 0;
+                        for ($k = 0; $k < strlen($colLetters); $k++) {
+                            $colIdx = $colIdx * 26 + (ord($colLetters[$k]) - ord('A') + 1);
+                        }
+                        $colIdx -= 1;
+
+                        $val = (string)$c->v;
+                        $type = (string)$c['t'];
+                        if ($type === 's' && isset($sharedStrings[(int)$val])) {
+                            $val = $sharedStrings[(int)$val];
+                        } elseif ($type === 'inlineStr' && isset($c->is->t)) {
+                            $val = (string)$c->is->t;
+                        }
+                        $rowCells[$colIdx] = $val;
+                    }
+                    ksort($rowCells);
+                    $maxKey = !empty($rowCells) ? max(array_keys($rowCells)) : 0;
+                    $denseRow = [];
+                    for ($ci = 0; $ci <= $maxKey; $ci++) {
+                        $denseRow[] = $rowCells[$ci] ?? '';
+                    }
+                    $rows[] = $denseRow;
+                }
+            }
+        }
+        $zip->close();
+        return $rows;
     }
 
     /**
