@@ -134,6 +134,20 @@ class SecuritySeeder extends Seeder
                 'ci' => '30000005',
                 'roles' => ['DOCENTE'],
             ],
+            // Auxiliar: Luis Herrera Quispe
+            [
+                'email' => 'luis.herrera@umss.edu.bo',
+                'nombre' => 'Luis Herrera Quispe',
+                'ci' => '30000006',
+                'roles' => ['AUXILIAR'],
+            ],
+            // Auxiliar: Maria Flores Rojas
+            [
+                'email' => 'maria.flores@umss.edu.bo',
+                'nombre' => 'Maria Flores Rojas',
+                'ci' => '30000007',
+                'roles' => ['AUXILIAR'],
+            ],
             // Superusuario with ALL roles (ADMIN, DOCENTE, AUXILIAR, ESTUDIANTE)
             [
                 'email' => 'superadmin@umss.edu.bo',
