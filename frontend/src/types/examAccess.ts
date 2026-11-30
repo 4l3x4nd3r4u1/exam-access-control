@@ -18,6 +18,8 @@ export interface ControlExam {
   end_time: string;
   general_rules: string[];
   rooms: ControlExamRoom[];
+  /** The authenticated user can operate any control point in this exam. */
+  can_interact?: boolean;
 }
 
 export interface ControlExamsResponse {

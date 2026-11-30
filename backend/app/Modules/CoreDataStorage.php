@@ -607,6 +607,7 @@ class CoreDataStorage
             ->map(function (Exam $exam) use ($authenticatedUserId) {
                 $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
                 $isExamAssistant = $exam->examRooms->contains(fn($er) => (int) $er->auxiliar_id === $authenticatedUserId);
+                $canInteract = $isExamTeacher || $isExamAssistant;
 
                 $rooms = $exam->examRooms
                     ->map(fn(ExamRoom $examRoom) => new AllExamRoomSummary(
@@ -615,7 +616,7 @@ class CoreDataStorage
                         assistantId: $examRoom->auxiliar_id !== null
                             ? (int) $examRoom->auxiliar_id
                             : null,
-                        canInteract: $isExamTeacher || $isExamAssistant,
+                        canInteract: $canInteract,
                     ))
                     ->values()
                     ->all();
@@ -634,6 +635,7 @@ class CoreDataStorage
                         ->pluck('descripcion')
                         ->values()
                         ->all(),
+                    canInteract: $canInteract,
                 );
             })
             ->all();

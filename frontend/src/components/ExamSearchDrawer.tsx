@@ -50,6 +50,7 @@ function ExamSearchContent({
   onSelect,
 }: Omit<ExamSearchDrawerProps, 'isOpen'>) {
   const [exams, setExams] = useState<ControlExam[]>([]);
+  const [selectedExam, setSelectedExam] = useState<ControlExam | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -88,7 +89,8 @@ function ExamSearchContent({
       exams.map((exam) => ({
         exam,
         status: getExamStatus(exam),
-        room: exam.rooms.find((item) => item.can_interact) ?? null,
+        canInteract:
+          exam.can_interact ?? exam.rooms.some((item) => item.can_interact),
       })),
     [exams],
   );
@@ -121,6 +123,73 @@ function ExamSearchContent({
       ).includes(query);
     });
   }, [rows, search, type, status, year]);
+
+  const closeDrawer = () => {
+    setSelectedExam(null);
+    onClose();
+  };
+
+  if (selectedExam) {
+    const selectedStatus = getExamStatus(selectedExam);
+    const canSelectRoom =
+      selectedStatus === 'EN_CURSO' &&
+      (selectedExam.can_interact ??
+        selectedExam.rooms.some((item) => item.can_interact));
+
+    return (
+      <div className="cg-drawer">
+        <div className="cg-subview-header">
+          <button
+            type="button"
+            className="cg-back-button"
+            onClick={() => setSelectedExam(null)}
+            aria-label="Volver a la lista de exámenes"
+          >
+            ←
+          </button>
+          <div>
+            <strong>{selectedExam.subject_name}</strong>
+            <span>
+              G{selectedExam.group} · {formatExamType(selectedExam.exam_type)}
+            </span>
+          </div>
+        </div>
+
+        {!canSelectRoom ? (
+          <p className="cg-feedback">
+            Solo puedes seleccionar un punto de control cuando el examen está
+            en curso y tienes autorización.
+          </p>
+        ) : (
+          <>
+            <div className="cg-count">
+              <span>Selecciona un punto de control</span>
+              <strong>{selectedExam.rooms.length}</strong>
+            </div>
+            <div className="cg-list" role="list" aria-label="Puntos de control">
+              {selectedExam.rooms.map((room) => (
+                <button
+                  type="button"
+                  role="listitem"
+                  className="cg-row"
+                  key={room.room_id}
+                  onClick={() => onSelect(selectedExam, room)}
+                >
+                  <span className="cg-row-name">{room.room_name}</span>
+                  <span className="cg-chip">Punto de control</span>
+                  <span className="cg-mine-arrow" aria-hidden="true">›</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        <button type="button" className="cg-cancel" onClick={closeDrawer}>
+          Cancelar
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="cg-drawer">
@@ -216,9 +285,8 @@ function ExamSearchContent({
 
         {!isLoading &&
           !error &&
-          visibleRows.map(({ exam, status: examStatus, room }) => {
-            // Solo se puede controlar un examen en curso con un aula propia.
-            const canOpen = examStatus === 'EN_CURSO' && room !== null;
+          visibleRows.map(({ exam, status: examStatus, canInteract }) => {
+            const canOpen = examStatus === 'EN_CURSO' && canInteract;
 
             return (
               <button
@@ -230,11 +298,11 @@ function ExamSearchContent({
                 title={
                   canOpen
                     ? undefined
-                    : room === null
-                      ? 'No tienes un aula asignada en este examen.'
+                    : !canInteract
+                      ? 'No tienes autorización para controlar este examen.'
                       : 'Solo se pueden controlar exámenes en curso.'
                 }
-                onClick={() => room && onSelect(exam, room)}
+                onClick={() => setSelectedExam(exam)}
               >
                 <span className="cg-row-name">{exam.subject_name}</span>
                 <span className="cg-chip">G{exam.group}</span>
@@ -242,6 +310,7 @@ function ExamSearchContent({
                   {abbreviateExamType(exam.exam_type)}
                 </span>
                 <StatusIcon status={examStatus} />
+                {canOpen && <span className="cg-mine-arrow" aria-hidden="true">›</span>}
               </button>
             );
           })}
@@ -251,7 +320,7 @@ function ExamSearchContent({
         )}
       </div>
 
-      <button type="button" className="cg-cancel" onClick={onClose}>
+      <button type="button" className="cg-cancel" onClick={closeDrawer}>
         Cancelar
       </button>
     </div>
