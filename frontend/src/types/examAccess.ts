@@ -49,7 +49,7 @@ export interface ControlPointSessionResponse {
       ended_at: string | null;
       last_activity_at: string;
       active: boolean;
-    };
+    } | null;
   };
   message: string;
 }

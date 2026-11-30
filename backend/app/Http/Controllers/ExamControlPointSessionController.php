@@ -224,9 +224,12 @@ class ExamControlPointSessionController extends Controller
 
         if ($result['type'] === 'not_found') {
             return response()->json([
-                'success' => false,
-                'message' => 'No tienes un punto de control activo en esta aula.',
-            ], 404);
+                'success' => true,
+                'data' => [
+                    'session' => null,
+                ],
+                'message' => 'El punto de control ya estaba libre.',
+            ]);
         }
 
         if ($result['type'] === 'forbidden') {

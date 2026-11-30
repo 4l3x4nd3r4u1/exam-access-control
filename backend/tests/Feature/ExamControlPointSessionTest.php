@@ -57,6 +57,11 @@ class ExamControlPointSessionTest extends TestCase
             'usuario_id' => $teacher->id,
             'activo' => false,
         ]);
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->postJson("/api/exams/{$exam->id}/control-points/{$room->id}/release")
+            ->assertOk()
+            ->assertJsonPath('data.session', null);
     }
 
     public function test_a_control_point_cannot_be_claimed_by_two_users(): void

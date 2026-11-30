@@ -126,6 +126,7 @@ export function ExamAccessControlView({
   const [feedback, setFeedback] = useState<
     { tone: 'ok' | 'error'; text: string } | null
   >(null);
+  const [isLeaving, setIsLeaving] = useState(false);
 
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
@@ -537,8 +538,14 @@ export function ExamAccessControlView({
         <button
           type="button"
           className="cg-icon-button"
-          onClick={onBack}
-          aria-label="Volver al panel"
+          onClick={() => {
+            if (isLeaving) return;
+            setIsLeaving(true);
+            onBack();
+          }}
+          disabled={isLeaving}
+          aria-label="Salir del punto de control"
+          title="Salir del punto de control"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 12H4M10 6l-6 6 6 6" />
