@@ -11,7 +11,7 @@ class CourseGroupSummary
         public readonly string $groupCode,
         public readonly string $academicTerm,
         public readonly int $totalEnrolled,
-        public readonly int $teacherId,
+        public readonly ?int $teacherId = null,
         public readonly bool $canInteract = false,
     ) {}
 

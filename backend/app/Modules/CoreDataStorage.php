@@ -28,6 +28,7 @@ use App\Models\CourseGroup;
 use App\Models\EmailDomain;
 use App\Models\EnrollmentStatus;
 use App\Models\Exam;
+use App\Models\ExamInvitation;
 use App\Models\ExamRoom;
 use App\Models\ExamStudent;
 use App\Models\ExamRule;
@@ -558,11 +559,17 @@ class CoreDataStorage
      */
     public function getExamsByCourseGroup(int $courseGroupId): array
     {
+        // Include shared exams only when the invited teacher has explicitly accepted the invitation
+        $acceptedSharedExamIds = $this->getAcceptedSharedExamIdsForGroup($courseGroupId);
+
         return Exam::with(['examType', 'rooms'])
-            ->where(function ($query) use ($courseGroupId) {
+            ->where(function ($query) use ($courseGroupId, $acceptedSharedExamIds) {
                 $query->where('materia_grupo_id', $courseGroupId);
                 if (\Illuminate\Support\Facades\Schema::hasColumn('examen', 'materia_grupo_ids')) {
                     $query->orWhereJsonContains('materia_grupo_ids', $courseGroupId);
+                }
+                if (!empty($acceptedSharedExamIds)) {
+                    $query->orWhereIn('id', $acceptedSharedExamIds);
                 }
             })
             ->where('activo', true)
@@ -582,6 +589,48 @@ class CoreDataStorage
                     assistantId: $room->pivot->auxiliar_id ? (int) $room->pivot->auxiliar_id : null,
                 ))->toArray(),
             ))->all();
+    }
+
+    /**
+     * Returns exam IDs where the given course group joined via an accepted shared exam invitation.
+     *
+     * @return array<int>
+     */
+    private function getAcceptedSharedExamIdsForGroup(int $courseGroupId): array
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasTable('examen_invitacion')) {
+            return [];
+        }
+
+        $query = ExamInvitation::query();
+        if (\Illuminate\Support\Facades\Schema::hasColumn('examen_invitacion', 'estado')) {
+            $query->where('estado', 'ACEPTADO');
+        } elseif (\Illuminate\Support\Facades\Schema::hasColumn('examen_invitacion', 'materia_grupo_id')) {
+            $query->whereNotNull('materia_grupo_id');
+        } else {
+            return [];
+        }
+
+        return $query->get()
+            ->filter(function (ExamInvitation $inv) use ($courseGroupId): bool {
+                if ((int) ($inv->materia_grupo_id ?? 0) === $courseGroupId) {
+                    return true;
+                }
+                if (!empty($inv->materia_grupo_ids)) {
+                    $decoded = is_array($inv->materia_grupo_ids)
+                        ? $inv->materia_grupo_ids
+                        : json_decode((string) $inv->materia_grupo_ids, true);
+                    if (is_array($decoded) && in_array($courseGroupId, array_map('intval', $decoded), true)) {
+                        return true;
+                    }
+                }
+                return false;
+            })
+            ->pluck('examen_id')
+            ->map(fn($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
     }
 
     /**

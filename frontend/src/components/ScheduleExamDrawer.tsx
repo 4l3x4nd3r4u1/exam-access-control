@@ -90,8 +90,8 @@ function getLocalTomorrow(): string {
   return `${year}-${month}-${day}`;
 }
 
-function parseTimeToMinutes(time24h: string): number {
-  if (!time24h || !time24h.includes(':')) {
+function parseTimeToMinutes(time24h?: string | null): number {
+  if (!time24h || typeof time24h !== 'string' || !time24h.includes(':')) {
     return -1;
   }
   const [hours, minutes] = time24h.split(':').map(Number);
@@ -170,10 +170,13 @@ function getInitialSchedule(): { date: string; startTime: string; endTime: strin
   };
 }
 
-function formatDateToSpanish(dateString: string): string {
-  if (!dateString) return '';
-  const [year, month, day] = dateString.split('-').map(Number);
+function formatDateToSpanish(dateString?: string | null): string {
+  if (!dateString || typeof dateString !== 'string') return '';
+  const parts = dateString.split('-').map(Number);
+  if (parts.length < 3 || parts.some(Number.isNaN)) return dateString;
+  const [year, month, day] = parts;
   const date = new Date(year, month - 1, day);
+  if (Number.isNaN(date.getTime())) return dateString;
   const formatted = date.toLocaleDateString('es-ES', {
     weekday: 'long',
     day: 'numeric',
@@ -271,20 +274,20 @@ export function ScheduleExamDrawer({
   const durationLabel = formatDurationLabel(startTime, endTime);
 
   const totalEnrolled = useMemo(() => {
-    if (enrolledStudents.length > 0) {
+    if (Array.isArray(enrolledStudents) && enrolledStudents.length > 0) {
       return enrolledStudents.length;
     }
-    const selectedCourses = subjectGroups.filter((g) =>
-      selectedGroupIds.includes(Number(g.course_group_id)),
+    const selectedCourses = (subjectGroups || []).filter((g) =>
+      g && selectedGroupIds.includes(Number(g.course_group_id)),
     );
     if (selectedCourses.length > 0) {
       return selectedCourses.reduce(
-        (acc, g) => acc + (g.total_enrolled || 0),
+        (acc, g) => acc + (Number(g?.total_enrolled) || 0),
         0,
       );
     }
-    return course.total_enrolled ?? 0;
-  }, [enrolledStudents, subjectGroups, selectedGroupIds, course.total_enrolled]);
+    return Number(course?.total_enrolled) || 0;
+  }, [enrolledStudents, subjectGroups, selectedGroupIds, course?.total_enrolled]);
 
   // Cerrar dropdown de auxiliares al hacer clic fuera
   useEffect(() => {
@@ -339,24 +342,21 @@ export function ScheduleExamDrawer({
         .then((courses) => {
           if (!isMounted) return;
           const matching = (courses || []).filter((c) => {
+            if (!c) return false;
             const isMyOwn =
               !c.teacher_id || Number(c.teacher_id) === Number(teacherId);
-            const matchCode = Boolean(
-              course.subject_code &&
-                c.subject_code &&
-                c.subject_code.trim().toUpperCase() ===
-                  course.subject_code.trim().toUpperCase(),
-            );
-            const matchName = Boolean(
-              course.subject_name &&
-                c.subject_name &&
-                c.subject_name.trim().toUpperCase() ===
-                  course.subject_name.trim().toUpperCase(),
-            );
-            const matchTerm =
-              !course.academic_term ||
-              !c.academic_term ||
-              c.academic_term === course.academic_term;
+            const courseCode = String(course?.subject_code || '').trim().toUpperCase();
+            const cCode = String(c.subject_code || '').trim().toUpperCase();
+            const matchCode = Boolean(courseCode && cCode && courseCode === cCode);
+
+            const courseName = String(course?.subject_name || '').trim().toUpperCase();
+            const cName = String(c.subject_name || '').trim().toUpperCase();
+            const matchName = Boolean(courseName && cName && courseName === cName);
+
+            const courseTerm = String(course?.academic_term || '').trim();
+            const cTerm = String(c.academic_term || '').trim();
+            const matchTerm = !courseTerm || !cTerm || cTerm === courseTerm;
+
             return isMyOwn && (matchCode || matchName) && matchTerm;
           });
           setSubjectGroups(matching);
@@ -418,8 +418,9 @@ export function ScheduleExamDrawer({
         const merged: EnrolledStudent[] = [];
         const seen = new Set<number>();
         for (const list of results) {
+          if (!Array.isArray(list)) continue;
           for (const s of list) {
-            if (!seen.has(s.userId)) {
+            if (s && s.userId !== undefined && !seen.has(s.userId)) {
               seen.add(s.userId);
               merged.push(s);
             }
@@ -468,38 +469,39 @@ export function ScheduleExamDrawer({
   }, [isOpen, rawDate, startTime, endTime, isEndInvalid]);
 
   const optimalSuggestion = useMemo(() => {
-    return suggestOptimalRooms(availableRooms, totalEnrolled);
+    return suggestOptimalRooms(availableRooms || [], totalEnrolled);
   }, [availableRooms, totalEnrolled]);
 
   // Sincronizar selección recomendada cuando las aulas disponibles o inscritos cambian
   useEffect(() => {
     if (!hasManuallyChangedAutoRooms || selectedAutoRoomIds.length === 0) {
-      setSelectedAutoRoomIds(optimalSuggestion.suggestedRoomIds);
+      setSelectedAutoRoomIds(optimalSuggestion?.suggestedRoomIds || []);
     } else {
       setSelectedAutoRoomIds((current) =>
         current.filter((roomId) =>
-          availableRooms.some((room) => String(room.room_id) === String(roomId)),
+          (availableRooms || []).some((room) => room && String(room.room_id) === String(roomId)),
         ),
       );
     }
   }, [
     availableRooms,
-    optimalSuggestion.suggestedRoomIds,
+    optimalSuggestion?.suggestedRoomIds,
     hasManuallyChangedAutoRooms,
   ]);
 
   const isCurrentSelectionOptimal = useMemo(() => {
+    const suggestedIds = optimalSuggestion?.suggestedRoomIds || [];
     if (
-      optimalSuggestion.suggestedRoomIds.length !== selectedAutoRoomIds.length ||
-      optimalSuggestion.suggestedRoomIds.length === 0
+      suggestedIds.length !== selectedAutoRoomIds.length ||
+      suggestedIds.length === 0
     ) {
       return false;
     }
     const currentSet = new Set(selectedAutoRoomIds.map(String));
-    return optimalSuggestion.suggestedRoomIds.every((id) =>
+    return suggestedIds.every((id) =>
       currentSet.has(String(id)),
     );
-  }, [optimalSuggestion.suggestedRoomIds, selectedAutoRoomIds]);
+  }, [optimalSuggestion?.suggestedRoomIds, selectedAutoRoomIds]);
 
   // Aulas activas según el modo del switch:
   // ON  -> solo aulas recomendadas/precargadas del sistema
@@ -580,11 +582,12 @@ export function ScheduleExamDrawer({
   ]);
 
   const distributionSummary = useMemo(() => {
-    if (roomAllocations.length === 0) return '';
+    if (!roomAllocations || roomAllocations.length === 0) return '';
     return roomAllocations
+      .filter((alloc) => alloc && alloc.room)
       .map(
         (alloc) =>
-          `${alloc.studentCount} alumnos en ${alloc.room.room_name}`,
+          `${alloc.studentCount} alumnos en ${alloc.room?.room_name || 'Aula'}`,
       )
       .join(' · ');
   }, [roomAllocations]);
@@ -607,14 +610,14 @@ export function ScheduleExamDrawer({
 
   const filteredAuxiliaries = useMemo(() => {
     const unselected = availableAuxiliaries.filter(
-      (a) => !selectedAuxiliarIds.includes(a.user_id),
+      (a) => a && !selectedAuxiliarIds.includes(a.user_id),
     );
     if (!auxSearch.trim()) return unselected;
     const q = auxSearch.trim().toLowerCase();
     return unselected.filter(
       (a) =>
-        a.full_name.toLowerCase().includes(q) ||
-        a.email.toLowerCase().includes(q),
+        (a.full_name && a.full_name.toLowerCase().includes(q)) ||
+        (a.email && a.email.toLowerCase().includes(q)),
     );
   }, [availableAuxiliaries, selectedAuxiliarIds, auxSearch]);
 
@@ -1007,15 +1010,15 @@ export function ScheduleExamDrawer({
             Programar Examen
           </h2>
           <p className="se-drawer-subtitle">
-            {course.subject_name} ·{' '}
+            {course?.subject_name || 'Materia'} ·{' '}
             {subjectGroups.length > 1
               ? `Grupos ${subjectGroups
                   .filter((g) =>
-                    selectedGroupIds.includes(Number(g.course_group_id)),
+                    g && selectedGroupIds.includes(Number(g.course_group_id)),
                   )
                   .map((g) => g.group_code)
                   .join(', ')}`
-              : `Grupo ${course.group_code}`}{' '}
+              : `Grupo ${course?.group_code ?? ''}`}{' '}
             · {totalEnrolled} {totalEnrolled === 1 ? 'inscrito' : 'inscritos'}
           </p>
         </header>
@@ -1463,10 +1466,11 @@ export function ScheduleExamDrawer({
                 ) : (
                   <div className="schedule-exam-classrooms-grid">
                     {availableRooms.map((room) => {
+                      if (!room) return null;
                       const isChecked = selectedAutoRoomIds.some(
                         (id) => String(id) === String(room.room_id),
                       );
-                      const isSuggested = optimalSuggestion.suggestedRoomIds.some(
+                      const isSuggested = (optimalSuggestion?.suggestedRoomIds || []).some(
                         (id) => String(id) === String(room.room_id),
                       );
 
@@ -1581,6 +1585,7 @@ export function ScheduleExamDrawer({
                       Aulas habilitadas manualmente:
                     </span>
                     {roomAllocations.map((alloc) => {
+                      if (!alloc || !alloc.room) return null;
                       const key = String(alloc.room.room_id);
                       const isBad =
                         alloc.room.capacity < 1 || alloc.room.capacity > 2000;
@@ -2125,20 +2130,20 @@ export function ScheduleExamDrawer({
             </p>
             <div className="confirm-modal-summary-box">
               <div>
-                <strong>Materia:</strong> {course.subject_name}{' '}
+                <strong>Materia:</strong> {course?.subject_name ?? ''}{' '}
                 {subjectGroups.length > 1 ? (
                   <span>
                     (Grupos:{' '}
                     {subjectGroups
                       .filter((g) =>
-                        selectedGroupIds.includes(Number(g.course_group_id)),
+                        g && selectedGroupIds.includes(Number(g.course_group_id)),
                       )
                       .map((g) => g.group_code)
                       .join(', ')}
                     )
                   </span>
                 ) : (
-                  <span>(Grupo {course.group_code})</span>
+                  <span>(Grupo {course?.group_code ?? ''})</span>
                 )}
               </div>
               <div>
