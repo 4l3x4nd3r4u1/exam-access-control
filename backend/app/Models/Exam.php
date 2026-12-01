@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Exam extends Model
 {
@@ -71,6 +72,11 @@ class Exam extends Model
     public function controlPointSessions(): HasMany
     {
         return $this->hasMany(ExamControlPointSession::class, 'examen_id');
+    }
+
+    public function extension(): HasOne
+    {
+        return $this->hasOne(ExamExtension::class, 'examen_id');
     }
 
     public function invitations(): HasMany

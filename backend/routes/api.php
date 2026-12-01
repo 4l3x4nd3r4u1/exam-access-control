@@ -5,6 +5,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\CourseGroupController;
 use App\Http\Controllers\ExamController;
+use App\Http\Controllers\ExamExtensionController;
 use App\Http\Controllers\ExamAccessController;
 use App\Http\Controllers\ExamStudentObservationController;
 use App\Http\Controllers\ExceptionalEntryController;
@@ -82,6 +83,10 @@ Route::middleware('auth.jwt')->group(function () {
         ->where(['examId' => '[0-9]+', 'roomId' => '[0-9]+']);
     Route::post('/exams/{examId}/control-points/{roomId}/release', [ExamControlPointSessionController::class, 'release'])
         ->where(['examId' => '[0-9]+', 'roomId' => '[0-9]+']);
+    Route::get('/exams/{examId}/control-point-timer', [ExamExtensionController::class, 'timer'])
+        ->where('examId', '[0-9]+');
+    Route::post('/exams/{examId}/extend', [ExamExtensionController::class, 'extend'])
+        ->where('examId', '[0-9]+');
     Route::post('/exam-access/check', [ExamAccessController::class, 'check']);
     Route::post('/exam-access/observations', [ExamStudentObservationController::class, 'store']);
     Route::post('/exam-access/exceptional-entry', [ExceptionalEntryController::class, 'store']);
