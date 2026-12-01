@@ -13,12 +13,14 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class DetailedExamReportController extends Controller
 {
     private const TIMEZONE = 'America/La_Paz';
     private const REPORT_ACTION = 'GENERAR_REPORTE_DETALLADO_EXAMEN';
+    private ?bool $hasInvitationStatusColumnCache = null;
 
     /**
      * Lista los exámenes activos que ya finalizaron y a los que el usuario tiene acceso.
@@ -371,9 +373,38 @@ class DetailedExamReportController extends Controller
             return true;
         }
 
-        return $exam->relationLoaded('invitations')
-            ? $exam->invitations->contains(fn(ExamInvitation $inv) => (int) $inv->docente_invitado_id === $userId)
-            : ExamInvitation::where('examen_id', $exam->id)->where('docente_invitado_id', $userId)->exists();
+        return $this->hasAcceptedInvitation($exam, $userId);
+    }
+
+    private function hasAcceptedInvitation(Exam $exam, int $userId): bool
+    {
+        if ($this->hasInvitationStatusColumnCache === null) {
+            $this->hasInvitationStatusColumnCache = Schema::hasColumn('examen_invitacion', 'estado');
+        }
+        $hasStatusColumn = $this->hasInvitationStatusColumnCache;
+
+        if ($exam->relationLoaded('invitations')) {
+            return $exam->invitations->contains(function (ExamInvitation $inv) use ($userId, $hasStatusColumn): bool {
+                if ((int) $inv->docente_invitado_id !== $userId) {
+                    return false;
+                }
+
+                if ($hasStatusColumn) {
+                    return strtoupper(trim((string) ($inv->estado ?? ''))) === 'ACEPTADO';
+                }
+
+                return true;
+            });
+        }
+
+        $query = ExamInvitation::where('examen_id', $exam->id)
+            ->where('docente_invitado_id', $userId);
+
+        if ($hasStatusColumn) {
+            $query->where('estado', 'ACEPTADO');
+        }
+
+        return $query->exists();
     }
 
     private function isExamFinished(Exam $exam): bool

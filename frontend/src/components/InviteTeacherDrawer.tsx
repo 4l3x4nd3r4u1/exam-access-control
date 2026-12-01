@@ -28,6 +28,7 @@ function InviteTeacherContent({
   const [step, setStep] = useState<InviteStep>('EXAM');
   const [examOptions, setExamOptions] = useState<InvitationExamOption[]>([]);
   const [teachers, setTeachers] = useState<AcademicStaffMember[]>([]);
+  const [allCourseGroups, setAllCourseGroups] = useState<CourseGroup[]>([]);
   const [selectedExam, setSelectedExam] = useState<InvitationExamOption | null>(null);
   const [selectedTeacher, setSelectedTeacher] = useState<AcademicStaffMember | null>(null);
   const [examSearch, setExamSearch] = useState('');
@@ -44,11 +45,17 @@ function InviteTeacherContent({
 
     const loadData = async () => {
       try {
-        // 1. Cargar únicamente los grupos propios del docente autenticado (o todos si es ADMIN)
+        // 1. Cargar todos los grupos de la institución para identificar docentes de cada materia
+        const allGroups = await courseService.getCourseGroups().catch(() => []);
+        if (active) {
+          setAllCourseGroups(allGroups);
+        }
+
+        // Cargar únicamente los grupos propios del docente autenticado (o todos si es ADMIN)
         let myCourses: CourseGroup[] = [];
         try {
           if (session.roles.includes('ADMIN')) {
-            myCourses = await courseService.getCourseGroups();
+            myCourses = allGroups.length > 0 ? allGroups : await courseService.getCourseGroups();
           } else {
             const rawTeacherCourses = await courseService.getTeacherCourses(session.user_id);
             // Filtrar estrictamente los grupos donde este usuario es el docente titular responsable
@@ -128,14 +135,73 @@ function InviteTeacherContent({
     [examOptions],
   );
 
+  const subjectTeachersInfo = useMemo(() => {
+    if (!selectedExam) {
+      return {
+        eligibleTeachers: teachers,
+        teacherGroupsMap: new Map<number, string[]>(),
+      };
+    }
+
+    const targetCode = String(selectedExam.course.subject_code || '').trim().toUpperCase();
+    const targetName = String(selectedExam.course.subject_name || '').trim().toUpperCase();
+    const targetTerm = String(selectedExam.course.academic_term || '').trim();
+    const hostTeacherId = Number(selectedExam.course.teacher_id || 0);
+
+    const collectMatchingTeachers = (requireSameTerm: boolean) => {
+      const groupsMap = new Map<number, string[]>();
+      for (const cg of allCourseGroups) {
+        const tId = Number(cg.teacher_id || 0);
+        if (!tId || tId === Number(session.user_id) || tId === hostTeacherId) {
+          continue;
+        }
+
+        const code = String(cg.subject_code || '').trim().toUpperCase();
+        const name = String(cg.subject_name || '').trim().toUpperCase();
+        const matchSubject =
+          (targetCode && code && targetCode === code) ||
+          (targetName && name && targetName === name);
+
+        if (!matchSubject) continue;
+
+        if (requireSameTerm) {
+          const term = String(cg.academic_term || '').trim();
+          if (targetTerm && term && term !== targetTerm) continue;
+        }
+
+        const existing = groupsMap.get(tId) || [];
+        if (cg.group_code && !existing.includes(cg.group_code)) {
+          existing.push(cg.group_code);
+        }
+        groupsMap.set(tId, existing);
+      }
+      return groupsMap;
+    };
+
+    let teacherGroupsMap = collectMatchingTeachers(true);
+    if (teacherGroupsMap.size === 0) {
+      teacherGroupsMap = collectMatchingTeachers(false);
+    }
+
+    const eligible = teachers.filter((teacher) =>
+      teacherGroupsMap.has(Number(teacher.user_id)),
+    );
+
+    return {
+      eligibleTeachers: eligible,
+      teacherGroupsMap,
+    };
+  }, [selectedExam, allCourseGroups, teachers, session.user_id]);
+
   const visibleTeachers = useMemo(() => {
     const query = normalizeText(teacherSearch);
-    if (!query) return teachers;
+    const list = subjectTeachersInfo.eligibleTeachers;
+    if (!query) return list;
 
-    return teachers.filter((teacher) =>
+    return list.filter((teacher) =>
       normalizeText(`${teacher.full_name} ${teacher.email}`).includes(query),
     );
-  }, [teacherSearch, teachers]);
+  }, [teacherSearch, subjectTeachersInfo.eligibleTeachers]);
 
   const selectExam = (option: InvitationExamOption) => {
     setSelectedExam(option);
@@ -296,12 +362,28 @@ function InviteTeacherContent({
                   {teacher.roles.map((role) => (
                     <span className="invite-teacher-role" key={role}>{role}</span>
                   ))}
+                  {subjectTeachersInfo.teacherGroupsMap.get(Number(teacher.user_id))?.map((g) => (
+                    <span
+                      key={g}
+                      className="invite-teacher-role"
+                      style={{
+                        background: '#eff6ff',
+                        color: '#1d4ed8',
+                        borderColor: '#bfdbfe',
+                        fontWeight: 600,
+                      }}
+                    >
+                      G: {g}
+                    </span>
+                  ))}
                 </span>
                 <strong className="invite-teacher-person-name">{teacher.full_name}</strong>
               </button>
             ))}
             {visibleTeachers.length === 0 && (
-              <p className="invite-teacher-feedback">No se encontraron docentes.</p>
+              <p className="invite-teacher-feedback">
+                {`No se encontraron otros docentes con grupos asignados de "${selectedExam.course.subject_name}".`}
+              </p>
             )}
           </div>
         </section>
