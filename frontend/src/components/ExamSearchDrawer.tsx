@@ -240,10 +240,8 @@ function ExamSearchContent({
                 const blockedByOwnSession =
                   ownRoomId !== undefined && room.room_id !== ownRoomId;
                 const isClaiming = claimingRoomId === room.room_id;
-                const occupancyLabel = room.occupied_by_me && !blockedByOwnSession
+                const occupancyLabel = room.occupied_by_me
                   ? 'En uso por ti'
-                  : blockedByOwnSession
-                    ? 'Ya ocupas otro punto'
                   : room.occupied_by?.full_name
                     ? `Ocupada por ${room.occupied_by.full_name}`
                     : occupiedByOther
