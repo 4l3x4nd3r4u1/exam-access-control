@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -18,6 +18,7 @@ import type {
   ControlExamRoom,
   DuringExamResponse,
   EntryCheckResponse,
+  ExamTimerData,
   ExpulsionHistoryItem,
 } from '../types/examAccess';
 
@@ -40,6 +41,18 @@ const EXCEPTIONAL_NOTE_DEFAULT =
   'Estudiante inhabilitado ingresa al examen bajo autorización';
 
 const MAX_SUGGESTIONS = 8;
+const EXTENSION_OPTIONS = [5, 10, 15];
+
+function formatCountdown(seconds: number): string {
+  const safeSeconds = Math.max(0, seconds);
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const remainingSeconds = safeSeconds % 60;
+
+  return hours > 0
+    ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -127,6 +140,15 @@ export function ExamAccessControlView({
     { tone: 'ok' | 'error'; text: string } | null
   >(null);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [timerData, setTimerData] = useState<ExamTimerData | null>(null);
+  const [timerDeadlineMs, setTimerDeadlineMs] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [timerError, setTimerError] = useState<string | null>(null);
+  const [hasAskedExtension, setHasAskedExtension] = useState(false);
+  const [isExtensionPromptOpen, setIsExtensionPromptOpen] = useState(false);
+  const [selectedExtensionMinutes, setSelectedExtensionMinutes] = useState(10);
+  const [isExtending, setIsExtending] = useState(false);
+  const [extensionError, setExtensionError] = useState<string | null>(null);
 
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
@@ -136,10 +158,115 @@ export function ExamAccessControlView({
   const [students, setStudents] = useState<EnrolledStudent[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
+  const applyTimerData = useCallback((data: ExamTimerData) => {
+    const serverNowMs = Date.parse(data.server_now);
+    const endAtMs = Date.parse(data.end_at);
+    const deadlineMs = Number.isNaN(serverNowMs) || Number.isNaN(endAtMs)
+      ? Date.now() + data.seconds_remaining * 1000
+      : Date.now() + (endAtMs - serverNowMs);
+
+    setTimerData(data);
+    setTimerDeadlineMs(deadlineMs);
+    setRemainingSeconds(
+      Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)),
+    );
+  }, []);
+
   const handleLeave = () => {
     if (isLeaving) return;
     setIsLeaving(true);
     onBack();
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+    let isRequestInFlight = false;
+
+    const loadTimer = async () => {
+      if (isRequestInFlight) return;
+      isRequestInFlight = true;
+
+      try {
+        const response = await examAccessService.getExamTimer(exam.exam_id);
+        if (isMounted) {
+          applyTimerData(response.data);
+          setTimerError(null);
+        }
+      } catch (requestError: unknown) {
+        if (isMounted) {
+          setTimerError(
+            requestError instanceof Error
+              ? requestError.message
+              : 'No se pudo actualizar el tiempo del examen.',
+          );
+        }
+      } finally {
+        isRequestInFlight = false;
+      }
+    };
+
+    void loadTimer();
+    const refreshTimer = window.setInterval(loadTimer, 5000);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(refreshTimer);
+    };
+  }, [applyTimerData, exam.exam_id]);
+
+  useEffect(() => {
+    if (timerDeadlineMs === null) return;
+
+    const updateCountdown = () => {
+      setRemainingSeconds(
+        Math.max(0, Math.ceil((timerDeadlineMs - Date.now()) / 1000)),
+      );
+    };
+
+    updateCountdown();
+    const countdownTimer = window.setInterval(updateCountdown, 1000);
+
+    return () => window.clearInterval(countdownTimer);
+  }, [timerDeadlineMs]);
+
+  useEffect(() => {
+    if (
+      hasAskedExtension ||
+      !timerData?.can_extend ||
+      remainingSeconds === null ||
+      remainingSeconds <= 0 ||
+      remainingSeconds > timerData.warning_threshold_seconds
+    ) {
+      return;
+    }
+
+    setHasAskedExtension(true);
+    setIsExtensionPromptOpen(true);
+  }, [hasAskedExtension, remainingSeconds, timerData]);
+
+  const extendExam = async () => {
+    if (isExtending) return;
+
+    setIsExtending(true);
+    setExtensionError(null);
+
+    try {
+      await examAccessService.extendExam(
+        exam.exam_id,
+        selectedExtensionMinutes,
+      );
+      const refreshedTimer = await examAccessService.getExamTimer(exam.exam_id);
+      applyTimerData(refreshedTimer.data);
+      setIsExtensionPromptOpen(false);
+    } catch (requestError: unknown) {
+      setExtensionError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'No se pudo extender el examen.',
+      );
+    } finally {
+      setIsExtending(false);
+    }
   };
 
   // Descarta respuestas de búsquedas anteriores si ya se lanzó otra.
@@ -559,6 +686,22 @@ export function ExamAccessControlView({
         <span className={`ec-live is-${examStatus.toLowerCase()}`}>
           {EXAM_STATUS_LABEL[examStatus]}
         </span>
+
+        {remainingSeconds !== null && (
+          <span
+            className={`ec-countdown${
+              timerData &&
+              remainingSeconds > 0 &&
+              remainingSeconds <= timerData.warning_threshold_seconds
+                ? ' is-warning'
+                : ''
+            }`}
+            aria-label="Tiempo restante del examen"
+            aria-live="polite"
+          >
+            {formatCountdown(remainingSeconds)}
+          </span>
+        )}
       </header>
 
       <section className="ec-exam-info">
@@ -664,6 +807,56 @@ export function ExamAccessControlView({
           {feedback.text}
         </p>
       )}
+
+      {timerError && (
+        <p className="ec-feedback is-error" role="alert">
+          {timerError}
+        </p>
+      )}
+
+      <ConfirmModal
+        isOpen={isExtensionPromptOpen}
+        title="Extender examen"
+        message={
+          <div className="ec-extension-message">
+            <p>
+              El examen termina en{' '}
+              <strong>
+                {remainingSeconds === null
+                  ? '-'
+                  : formatCountdown(remainingSeconds)}
+              </strong>
+              .
+            </p>
+            <p>¿Cuánto tiempo adicional deseas otorgar?</p>
+            <div className="ec-extension-options" role="group" aria-label="Minutos de extensión">
+              {EXTENSION_OPTIONS.map((minutes) => (
+                <button
+                  type="button"
+                  key={minutes}
+                  className={
+                    selectedExtensionMinutes === minutes ? 'is-selected' : ''
+                  }
+                  onClick={() => setSelectedExtensionMinutes(minutes)}
+                  disabled={isExtending}
+                >
+                  {minutes} min
+                </button>
+              ))}
+            </div>
+            {extensionError && (
+              <p className="ec-feedback is-error" role="alert">
+                {extensionError}
+              </p>
+            )}
+          </div>
+        }
+        confirmLabel={`Extender ${selectedExtensionMinutes} min`}
+        cancelLabel="No extender"
+        isLoading={isExtending}
+        onConfirm={() => void extendExam()}
+        onCancel={() => setIsExtensionPromptOpen(false)}
+      />
 
       <ConfirmModal
         isOpen={isConfirmingExpulsion}

@@ -5042,6 +5042,53 @@
   background: #1a8a3c;
 }
 
+.ec-countdown {
+  min-width: 48px;
+  color: #222;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.ec-countdown.is-warning {
+  color: #b45309;
+}
+
+.ec-extension-message p {
+  margin: 0 0 8px;
+}
+
+.ec-extension-options {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.ec-extension-options button {
+  flex: 1;
+  min-height: 36px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  background: #fff;
+  color: #222;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ec-extension-options button.is-selected {
+  border-color: #1f1f1f;
+  background: #1f1f1f;
+  color: #fff;
+}
+
+.ec-extension-options button:disabled {
+  cursor: wait;
+  opacity: .6;
+}
+
 .ec-exam-info {
   padding: 18px 0 14px;
   border-bottom: 1px solid #e4e4e4;

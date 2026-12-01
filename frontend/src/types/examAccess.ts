@@ -54,6 +54,38 @@ export interface ControlPointSessionResponse {
   message: string;
 }
 
+export interface ExamTimerData {
+  exam_id: number;
+  server_now: string;
+  end_at: string;
+  seconds_remaining: number;
+  warning_threshold_seconds: number;
+  extension_used: boolean;
+  can_extend: boolean;
+  extension: {
+    id: number;
+    minutes: number;
+    end_at: string;
+  } | null;
+}
+
+export interface ExamTimerResponse {
+  success: boolean;
+  data: ExamTimerData;
+  message: string;
+}
+
+export interface ExamExtensionResponse {
+  success: boolean;
+  data: {
+    exam_id: number;
+    minutes: number;
+    end_at: string;
+    extension_id: number;
+  };
+  message: string;
+}
+
 export type ControlExamStatus = 'EN_CURSO' | 'PROXIMAMENTE' | 'FINALIZADO';
 
 // ── Control de acceso ───────────────────────────────────────────────────

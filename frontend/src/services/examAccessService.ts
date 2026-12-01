@@ -6,6 +6,8 @@ import type {
   ControlPointSessionResponse,
   DuringExamResponse,
   EntryCheckResponse,
+  ExamExtensionResponse,
+  ExamTimerResponse,
 } from '../types/examAccess';
 
 function jsonPost(body: unknown): RequestInit {
@@ -40,6 +42,22 @@ export const examAccessService = {
     return apiRequest<ControlPointSessionResponse>(
       `/exams/${Number(examId)}/control-points/${Number(roomId)}/release`,
       jsonPost({}),
+    );
+  },
+
+  getExamTimer(examId: string | number): Promise<ExamTimerResponse> {
+    return apiRequest<ExamTimerResponse>(
+      `/exams/${Number(examId)}/control-point-timer`,
+    );
+  },
+
+  extendExam(
+    examId: string | number,
+    minutes: number,
+  ): Promise<ExamExtensionResponse> {
+    return apiRequest<ExamExtensionResponse>(
+      `/exams/${Number(examId)}/extend`,
+      jsonPost({ minutes }),
     );
   },
 
