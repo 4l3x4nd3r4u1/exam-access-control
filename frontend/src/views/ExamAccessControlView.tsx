@@ -579,15 +579,6 @@ export function ExamAccessControlView({
         </p>
       </section>
 
-      <button
-        type="button"
-        className="ec-abandon-button"
-        onClick={handleLeave}
-        disabled={isLeaving}
-      >
-        {isLeaving ? 'Liberando punto de control...' : 'Abandonar punto de control'}
-      </button>
-
       <div className="ec-tabs" role="tablist" aria-label="Tipo de control">
         <button
           type="button"
