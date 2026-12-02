@@ -149,6 +149,7 @@ export function ExamAccessControlView({
   const [selectedExtensionMinutes, setSelectedExtensionMinutes] = useState(10);
   const [isExtending, setIsExtending] = useState(false);
   const [extensionError, setExtensionError] = useState<string | null>(null);
+  const hasAutoExited = useRef(false);
 
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
@@ -172,11 +173,11 @@ export function ExamAccessControlView({
     );
   }, []);
 
-  const handleLeave = () => {
+  const handleLeave = useCallback(() => {
     if (isLeaving) return;
     setIsLeaving(true);
     onBack();
-  };
+  }, [isLeaving, onBack]);
 
   useEffect(() => {
     let isMounted = true;
@@ -228,6 +229,20 @@ export function ExamAccessControlView({
 
     return () => window.clearInterval(countdownTimer);
   }, [timerDeadlineMs]);
+
+  useEffect(() => {
+    if (
+      remainingSeconds !== 0 ||
+      isLeaving ||
+      hasAutoExited.current
+    ) {
+      return;
+    }
+
+    hasAutoExited.current = true;
+    setIsExtensionPromptOpen(false);
+    handleLeave();
+  }, [handleLeave, isLeaving, remainingSeconds]);
 
   useEffect(() => {
     if (
