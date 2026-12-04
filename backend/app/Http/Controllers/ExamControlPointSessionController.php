@@ -68,6 +68,9 @@ class ExamControlPointSessionController extends Controller
                 ];
             }
 
+            $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0)
+                === (int) $user->id;
+
             $activeUserSession = ExamControlPointSession::query()
                 ->where('examen_id', $exam->id)
                 ->where('usuario_id', $user->id)
@@ -75,41 +78,26 @@ class ExamControlPointSessionController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if ($activeUserSession && (int) $activeUserSession->aula_id !== $roomId) {
-                return [
-                    'type' => 'conflict',
-                    'message' => 'Ya estás ocupando otro punto de control en este examen.',
-                    'session' => $activeUserSession,
-                ];
-            }
+            if ($activeUserSession) {
+                if ((int) $activeUserSession->aula_id !== $roomId) {
+                    return [
+                        'type' => 'conflict',
+                        'message' => 'Ya estás ocupando otro punto de control en este examen.',
+                        'session' => $activeUserSession,
+                    ];
+                }
 
-            $activeRoomSession = ExamControlPointSession::query()
-                ->where('examen_id', $exam->id)
-                ->where('aula_id', $roomId)
-                ->where('activo', true)
-                ->lockForUpdate()
-                ->first();
-
-            if ($activeRoomSession && (int) $activeRoomSession->usuario_id !== (int) $user->id) {
-                return [
-                    'type' => 'conflict',
-                    'message' => 'Este punto de control ya está ocupado.',
-                    'session' => $activeRoomSession,
-                ];
-            }
-
-            $now = now();
-
-            if ($activeRoomSession) {
-                $activeRoomSession->update([
-                    'ultima_actividad' => $now,
+                $activeUserSession->update([
+                    'ultima_actividad' => now(),
                 ]);
 
                 return [
                     'type' => 'existing',
-                    'session' => $activeRoomSession->fresh(['room', 'user']),
+                    'session' => $activeUserSession->fresh(['room', 'user']),
                 ];
             }
+
+            $now = now();
 
             $session = ExamControlPointSession::create([
                 'examen_id' => $exam->id,
@@ -145,6 +133,13 @@ class ExamControlPointSessionController extends Controller
                 'success' => false,
                 'message' => $result['message'],
             ], 404);
+        }
+
+        if ($result['type'] === 'forbidden_room') {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'],
+            ], 403);
         }
 
         if ($result['type'] === 'conflict') {
@@ -183,16 +178,13 @@ class ExamControlPointSessionController extends Controller
             $session = ExamControlPointSession::query()
                 ->where('examen_id', $examId)
                 ->where('aula_id', $roomId)
+                ->where('usuario_id', $user->id)
                 ->where('activo', true)
                 ->lockForUpdate()
                 ->first();
 
             if (!$session) {
                 return ['type' => 'not_found'];
-            }
-
-            if ((int) $session->usuario_id !== (int) $user->id) {
-                return ['type' => 'forbidden'];
             }
 
             $now = now();
@@ -232,13 +224,6 @@ class ExamControlPointSessionController extends Controller
             ]);
         }
 
-        if ($result['type'] === 'forbidden') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Solo quien ocupa el punto de control puede liberarlo.',
-            ], 403);
-        }
-
         return response()->json([
             'success' => true,
             'data' => [
@@ -256,7 +241,7 @@ class ExamControlPointSessionController extends Controller
 
         return ExamRoom::query()
             ->where('examen_id', $exam->id)
-            ->where('auxiliar_id', $userId)
+            ->assignedToAssistant($userId)
             ->exists();
     }
 

@@ -4,6 +4,8 @@ export interface DetailedExamRoom {
   assigned_capacity: number;
   assistant_id: number | null;
   assistant_name: string | null;
+  assistant_ids?: number[];
+  assistant_names?: string[];
 }
 
 export interface FinishedExamItem {

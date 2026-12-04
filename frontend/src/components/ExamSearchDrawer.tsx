@@ -160,7 +160,7 @@ function ExamSearchContent({
   };
 
   const selectRoom = async (room: ControlExamRoom) => {
-    if (!selectedExam || (room.occupied && !room.occupied_by_me)) return;
+    if (!selectedExam || !room.can_interact) return;
 
     const currentRoom = selectedExam.rooms.find((item) => item.occupied_by_me);
     if (currentRoom && currentRoom.room_id !== room.room_id) return;
@@ -235,27 +235,30 @@ function ExamSearchContent({
             )}
             <div className="cg-list" role="list" aria-label="Puntos de control">
               {selectedExam.rooms.map((room) => {
+                const occupiedOperators = room.occupied_operators ?? [];
                 const occupiedByOther =
-                  room.occupied === true && room.occupied_by_me !== true;
+                  room.occupied === true && !room.occupied_by_me;
                 const blockedByOwnSession =
                   ownRoomId !== undefined && room.room_id !== ownRoomId;
                 const isClaiming = claimingRoomId === room.room_id;
                 const occupancyLabel = room.occupied_by_me
-                  ? 'En uso por ti'
-                  : room.occupied_by?.full_name
-                    ? `Ocupada por ${room.occupied_by.full_name}`
-                    : occupiedByOther
-                      ? 'Ocupada'
-                      : 'Libre';
+                  ? `En uso por ti${occupiedOperators.length > 1 ? ` y ${occupiedOperators.length - 1} más` : ''}`
+                  : occupiedOperators.length > 0
+                    ? `En uso por ${occupiedOperators.length} operador(es)`
+                    : room.occupied_by?.full_name
+                      ? `En uso por ${room.occupied_by.full_name}`
+                      : occupiedByOther
+                        ? 'En uso'
+                        : 'Libre';
 
                 return (
                   <button
                     type="button"
                     role="listitem"
-                    className={`cg-row cg-room-row${occupiedByOther || blockedByOwnSession ? ' is-disabled' : ''}`}
+                    className={`cg-row cg-room-row${!room.can_interact || blockedByOwnSession ? ' is-disabled' : ''}`}
                     key={room.room_id}
                     disabled={
-                      occupiedByOther ||
+                      !room.can_interact ||
                       blockedByOwnSession ||
                       claimingRoomId !== null
                     }
@@ -268,7 +271,7 @@ function ExamSearchContent({
                   >
                     <span className="cg-row-name">{room.room_name}</span>
                     <span
-                      className={`cg-room-state${occupiedByOther ? ' is-occupied' : ''}`}
+                      className={`cg-room-state${occupiedOperators.length > 0 || occupiedByOther ? ' is-occupied' : ''}`}
                     >
                       {occupancyLabel}
                     </span>

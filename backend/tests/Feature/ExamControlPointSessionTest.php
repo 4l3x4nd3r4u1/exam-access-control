@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth;
 use Tests\TestCase;
+use Illuminate\Support\Facades\DB;
 
 class ExamControlPointSessionTest extends TestCase
 {
@@ -64,18 +65,34 @@ class ExamControlPointSessionTest extends TestCase
             ->assertJsonPath('data.session', null);
     }
 
-    public function test_a_control_point_cannot_be_claimed_by_two_users(): void
+    public function test_two_authorized_users_can_claim_the_same_control_point(): void
     {
         [$exam, $room, $teacher, $assistant] = $this->createExamWithOperator();
 
+        $url = "/api/exams/{$exam->id}/control-points/{$room->id}/claim";
+
         $this->withHeaders($this->authHeaders($assistant))
-            ->postJson("/api/exams/{$exam->id}/control-points/{$room->id}/claim")
+            ->postJson($url)
             ->assertCreated();
 
         $this->withHeaders($this->authHeaders($teacher))
-            ->postJson("/api/exams/{$exam->id}/control-points/{$room->id}/claim")
-            ->assertStatus(409)
-            ->assertJsonPath('data.session.operator_id', $assistant->id);
+            ->postJson($url)
+            ->assertCreated()
+            ->assertJsonPath('data.session.operator_id', $teacher->id);
+
+        $this->assertDatabaseCount('examen_punto_control_sesion', 2);
+        $this->assertDatabaseHas('examen_punto_control_sesion', [
+            'examen_id' => $exam->id,
+            'aula_id' => $room->id,
+            'usuario_id' => $assistant->id,
+            'activo' => true,
+        ]);
+        $this->assertDatabaseHas('examen_punto_control_sesion', [
+            'examen_id' => $exam->id,
+            'aula_id' => $room->id,
+            'usuario_id' => $teacher->id,
+            'activo' => true,
+        ]);
     }
 
     public function test_exam_list_includes_the_active_control_point_operator(): void
@@ -93,7 +110,8 @@ class ExamControlPointSessionTest extends TestCase
             ->assertJsonPath('data.0.rooms.0.room_id', (string) $room->id)
             ->assertJsonPath('data.0.rooms.0.occupied', true)
             ->assertJsonPath('data.0.rooms.0.occupied_by.user_id', $teacher->id)
-            ->assertJsonPath('data.0.rooms.0.occupied_by_me', true);
+            ->assertJsonPath('data.0.rooms.0.occupied_by_me', true)
+            ->assertJsonCount(1, 'data.0.rooms.0.occupied_operators');
     }
 
     public function test_exam_list_ignores_released_control_point_sessions(): void
@@ -116,6 +134,124 @@ class ExamControlPointSessionTest extends TestCase
             ->assertJsonPath('data.0.rooms.0.occupied', false)
             ->assertJsonPath('data.0.rooms.0.occupied_by', null)
             ->assertJsonPath('data.0.rooms.0.occupied_by_me', false);
+    }
+    
+    public function test_multiple_assistants_can_operate_the_same_room_simultaneously(): void
+    {
+        [$exam, $room, $teacher, $assistant] = $this->createExamWithOperator();
+
+        $additionalAssistant = $this->createUser(
+            'Auxiliar Adicional',
+            'auxiliar-adicional@umss.edu.bo',
+            EmailDomain::first()?->id
+        );
+
+        DB::table('examen_aula_auxiliar')->insert([
+            [
+                'examen_id' => $exam->id,
+                'aula_id' => $room->id,
+                'auxiliar_id' => $assistant->id,
+            ],
+            [
+                'examen_id' => $exam->id,
+                'aula_id' => $room->id,
+                'auxiliar_id' => $additionalAssistant->id,
+            ],
+        ]);
+
+        $claimUrl = "/api/exams/{$exam->id}/control-points/{$room->id}/claim";
+        $releaseUrl = "/api/exams/{$exam->id}/control-points/{$room->id}/release";
+
+        $this->withHeaders($this->authHeaders($additionalAssistant))
+            ->getJson('/api/exams')
+            ->assertOk()
+            ->assertJsonPath('data.0.can_interact', true);
+
+        $this->withHeaders($this->authHeaders($assistant))
+            ->postJson($claimUrl)
+            ->assertCreated();
+
+        $this->withHeaders($this->authHeaders($additionalAssistant))
+            ->postJson($claimUrl)
+            ->assertCreated()
+            ->assertJsonPath('data.session.operator_id', $additionalAssistant->id);
+
+        $this->assertDatabaseCount('examen_punto_control_sesion', 2);
+
+        $this->withHeaders($this->authHeaders($assistant))
+            ->postJson($releaseUrl)
+            ->assertOk()
+            ->assertJsonPath('data.session.active', false);
+
+        $this->assertDatabaseHas('examen_punto_control_sesion', [
+            'examen_id' => $exam->id,
+            'aula_id' => $room->id,
+            'usuario_id' => $additionalAssistant->id,
+            'activo' => true,
+        ]);
+
+        $this->withHeaders($this->authHeaders($additionalAssistant))
+            ->postJson($releaseUrl)
+            ->assertOk()
+            ->assertJsonPath('data.session.active', false);
+    }
+
+    public function test_assistant_assigned_to_exam_can_claim_another_exam_room(): void
+    {
+        [$exam, $assignedRoom, $teacher, $assistant] = $this->createExamWithOperator();
+
+        $otherAssistant = $this->createUser(
+            'Auxiliar de otra aula',
+            'auxiliar-otra-aula@umss.edu.bo',
+            EmailDomain::first()?->id
+        );
+
+        $otherRoom = Room::create([
+            'nombre' => 'Segunda aula de control temporal',
+            'capacidad' => 30,
+        ]);
+
+        ExamRoom::create([
+            'examen_id' => $exam->id,
+            'aula_id' => $otherRoom->id,
+            'cupo_asignado' => 30,
+            'auxiliar_id' => $otherAssistant->id,
+        ]);
+
+        $this->withHeaders($this->authHeaders($assistant))
+            ->postJson("/api/exams/{$exam->id}/control-points/{$otherRoom->id}/claim")
+            ->assertCreated()
+            ->assertJsonPath('data.session.exam_id', $exam->id)
+            ->assertJsonPath('data.session.room_id', $otherRoom->id)
+            ->assertJsonPath('data.session.operator_id', $assistant->id)
+            ->assertJsonPath('data.session.active', true);
+    }
+
+    public function test_user_cannot_claim_two_different_rooms_in_the_same_exam(): void
+    {
+        [$exam, $room, $teacher] = $this->createExamWithOperator();
+
+        $otherRoom = Room::create([
+            'nombre' => 'Segunda aula',
+            'capacidad' => 20,
+        ]);
+
+        ExamRoom::create([
+            'examen_id' => $exam->id,
+            'aula_id' => $otherRoom->id,
+            'cupo_asignado' => 20,
+            'auxiliar_id' => $teacher->id,
+        ]);
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->postJson("/api/exams/{$exam->id}/control-points/{$room->id}/claim")
+            ->assertCreated();
+
+        $this->withHeaders($this->authHeaders($teacher))
+            ->postJson("/api/exams/{$exam->id}/control-points/{$otherRoom->id}/claim")
+            ->assertStatus(409);
+
+        $this->assertDatabaseCount('examen_punto_control_sesion', 1);
     }
 
     private function createExamWithOperator(): array

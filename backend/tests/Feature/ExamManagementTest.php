@@ -142,7 +142,8 @@ class ExamManagementTest extends TestCase
         ];
 
         $response = $this->withHeaders($headers)->postJson("/api/courses/{$courseGroup->id}/exams", $payload);
-
+        
+        $response->dump();
         $response->assertStatus(201)
             ->assertJson([
                 'success' => true,

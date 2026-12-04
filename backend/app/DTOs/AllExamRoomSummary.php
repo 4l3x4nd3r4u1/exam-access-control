@@ -13,6 +13,7 @@ class AllExamRoomSummary
         public readonly ?string $currentOperatorName = null,
         public readonly ?string $occupiedSince = null,
         public readonly bool $occupiedByMe = false,
+        public readonly array $occupiedOperators = [],
     ) {}
 
     public function toArray(): array
@@ -22,7 +23,8 @@ class AllExamRoomSummary
             'room_name' => $this->roomName,
             'assistant_id' => $this->assistantId,
             'can_interact' => $this->canInteract,
-            'occupied' => $this->currentOperatorId !== null,
+            'occupied' => count($this->occupiedOperators) > 0
+                || $this->currentOperatorId !== null,
             'occupied_by' => $this->currentOperatorId === null
                 ? null
                 : [
@@ -30,6 +32,7 @@ class AllExamRoomSummary
                     'full_name' => $this->currentOperatorName,
                     'since' => $this->occupiedSince,
                 ],
+            'occupied_operators' => $this->occupiedOperators,
             'occupied_by_me' => $this->occupiedByMe,
         ];
     }

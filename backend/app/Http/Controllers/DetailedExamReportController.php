@@ -365,9 +365,9 @@ class DetailedExamReportController extends Controller
             return true;
         }
 
-        $isAssignedAssistant = $exam->relationLoaded('examRooms')
-            ? $exam->examRooms->contains(fn(ExamRoom $room) => (int) ($room->auxiliar_id ?? 0) === $userId)
-            : ExamRoom::where('examen_id', $exam->id)->where('auxiliar_id', $userId)->exists();
+        $isAssignedAssistant = ExamRoom::where('examen_id', $exam->id)
+            ->assignedToAssistant($userId)
+            ->exists();
 
         if ($isAssignedAssistant) {
             return true;
@@ -424,14 +424,29 @@ class DetailedExamReportController extends Controller
     private function formatExamHeader(Exam $exam): array
     {
         $rooms = $exam->examRooms->map(function (ExamRoom $examRoom) {
-            return [
-                'room_id' => (string) $examRoom->aula_id,
-                'room_name' => (string) ($examRoom->room?->nombre ?? ''),
-                'assigned_capacity' => (int) ($examRoom->cupo_asignado ?? 0),
-                'assistant_id' => $examRoom->auxiliar_id !== null ? (int) $examRoom->auxiliar_id : null,
-                'assistant_name' => $examRoom->assistant?->nombre,
-            ];
-        })->values()->all();
+        $assistantIds = $examRoom->assistantAssignments()
+            ->pluck('auxiliar_id')
+            ->map(fn ($id) => (int) $id);
+
+        if ($examRoom->auxiliar_id !== null) {
+            $assistantIds->prepend((int) $examRoom->auxiliar_id);
+        }
+
+        $assistantIds = $assistantIds->unique()->values();
+
+        $assistants = User::whereIn('id', $assistantIds->all())
+            ->get(['id', 'nombre']);
+
+        return [
+            'room_id' => (string) $examRoom->aula_id,
+            'room_name' => (string) ($examRoom->room?->nombre ?? ''),
+            'assigned_capacity' => (int) ($examRoom->cupo_asignado ?? 0),
+            'assistant_id' => $examRoom->auxiliar_id !== null ? (int) $examRoom->auxiliar_id : null,
+            'assistant_name' => $examRoom->assistant?->nombre,
+            'assistant_ids' => $assistantIds->all(),
+            'assistant_names' => $assistants->pluck('nombre')->all(),
+        ];
+    })->values()->all();
 
         return [
             'exam_id' => (string) $exam->id,

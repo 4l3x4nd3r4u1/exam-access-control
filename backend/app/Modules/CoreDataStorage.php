@@ -28,6 +28,7 @@ use App\Models\CourseGroup;
 use App\Models\EmailDomain;
 use App\Models\EnrollmentStatus;
 use App\Models\Exam;
+use App\Models\ExamControlPointSession;
 use App\Models\ExamInvitation;
 use App\Models\ExamRoom;
 use App\Models\ExamStudent;
@@ -438,6 +439,7 @@ class CoreDataStorage
                 // Assign rooms with students and assistants
                 $auxiliarIds = $data->auxiliarIds ?? [];
                 $numAux = count($auxiliarIds);
+                $numRooms = count($resolvedRooms);
 
                 foreach ($resolvedRooms as $index => $resolved) {
                     $roomModel = $resolved['room'];
@@ -455,18 +457,36 @@ class CoreDataStorage
                         'cupo_asignado' => $assignedCap,
                         'auxiliar_id' => $roomAuxId,
                     ]);
+                    
+                    $roomAuxiliarIds = $roomAuxId !== null
+                        ? [(int) $roomAuxId]
+                        : [];
 
-                    // Assign students to this room
-                    foreach ($students as $studentId) {
-                        ExamStudent::create([
-                            'examen_id' => $exam->id,
-                            'usuario_id' => $studentId,
-                            'aula_id' => $roomModel->id,
-                            'estado_id' => $ausenteStatus->id,
-                            'observaciones' => null,
-                        ]);
+                    if ($numAux > $numRooms) {
+                        for ($i = $index + $numRooms; $i < $numAux; $i += $numRooms) {
+                            $roomAuxiliarIds[] = (int) $auxiliarIds[$i];
+                        }
                     }
+
+                foreach (array_unique($roomAuxiliarIds) as $auxiliarId) {
+                    $examRoom->assistantAssignments()->insert([
+                        'examen_id' => $exam->id,
+                        'aula_id' => $roomModel->id,
+                        'auxiliar_id' => $auxiliarId,
+                    ]);
                 }
+
+                // Assign students to this room
+                foreach ($students as $studentId) {
+                    ExamStudent::create([
+                        'examen_id' => $exam->id,
+                        'usuario_id' => $studentId,
+                        'aula_id' => $roomModel->id,
+                        'estado_id' => $ausenteStatus->id,
+                        'observaciones' => null,
+                    ]);
+                }
+            }
 
                 // Create general rules
                 foreach ($data->generalRules as $rule) {
@@ -658,17 +678,22 @@ class CoreDataStorage
             ->get()
             ->map(function (Exam $exam) use ($authenticatedUserId) {
                 $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-                $isExamAssistant = $exam->examRooms->contains(fn($er) => (int) $er->auxiliar_id === $authenticatedUserId);
+                $isExamAssistant = ExamRoom::where('examen_id', $exam->id)->assignedToAssistant($authenticatedUserId)->exists();
                 $canInteract = $isExamTeacher || $isExamAssistant;
-                $activeSessions = $exam->controlPointSessions->keyBy('aula_id');
+                $activeSessions = $exam->controlPointSessions->groupBy('aula_id');
 
                 $rooms = $exam->examRooms
                     ->map(function (ExamRoom $examRoom) use (
-                        $activeSessions,
-                        $authenticatedUserId,
-                        $canInteract
+                         $activeSessions,
+                         $authenticatedUserId,
+                         $canInteract
                     ) {
-                        $session = $activeSessions->get($examRoom->aula_id);
+                        $roomSessions = $activeSessions->get($examRoom->aula_id, collect());
+                        $mySession = $roomSessions->first(
+                            fn (ExamControlPointSession $session) =>
+                                (int) $session->usuario_id === $authenticatedUserId
+                        );
+                        $primarySession = $mySession ?? $roomSessions->first();
 
                         return new AllExamRoomSummary(
                             roomId: (string) $examRoom->aula_id,
@@ -677,13 +702,20 @@ class CoreDataStorage
                                 ? (int) $examRoom->auxiliar_id
                                 : null,
                             canInteract: $canInteract,
-                            currentOperatorId: $session?->usuario_id !== null
-                                ? (int) $session->usuario_id
+                            currentOperatorId: $primarySession?->usuario_id !== null
+                                ? (int) $primarySession->usuario_id
                                 : null,
-                            currentOperatorName: $session?->user?->nombre,
-                            occupiedSince: $session?->inicio?->toIso8601String(),
-                            occupiedByMe: $session?->usuario_id !== null
-                                && (int) $session->usuario_id === $authenticatedUserId,
+                            currentOperatorName: $primarySession?->user?->nombre,
+                            occupiedSince: $primarySession?->inicio?->toIso8601String(),
+                            occupiedByMe: $mySession !== null,
+                            occupiedOperators: $roomSessions
+                                ->map(fn (ExamControlPointSession $session) => [
+                                    'user_id' => (int) $session->usuario_id,
+                                    'full_name' => $session->user?->nombre,
+                                    'since' => $session->inicio?->toIso8601String(),
+                                ])
+                                ->values()
+                                ->all(),
                         );
                     })
                     ->values()
@@ -733,7 +765,7 @@ class CoreDataStorage
                         $courseQuery->where('docente_id', $authenticatedUserId);
                     })
                     ->orWhereHas('examRooms', function ($roomQuery) use ($authenticatedUserId) {
-                        $roomQuery->where('auxiliar_id', $authenticatedUserId);
+                        $roomQuery->assignedToAssistant($authenticatedUserId);
                     });
             })
             ->orderBy('fecha', 'asc')
@@ -751,10 +783,10 @@ class CoreDataStorage
                             ? (int) $examRoom->auxiliar_id
                             : null,
                         canInteract: $isTeacher ||
-                            (
-                                $examRoom->auxiliar_id !== null &&
-                                (int) $examRoom->auxiliar_id === $authenticatedUserId
-                            ),
+                            ExamRoom::where('examen_id', $examRoom->examen_id)
+                                ->where('aula_id', $examRoom->aula_id)
+                                ->assignedToAssistant($authenticatedUserId)
+                                ->exists(),
                     ))
                     ->values()
                     ->all();
@@ -833,7 +865,7 @@ class CoreDataStorage
             $authenticatedUserId = (int) auth()->id();
             $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
             $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-                ->where('auxiliar_id', $authenticatedUserId)
+                ->assignedToAssistant($authenticatedUserId)
                 ->exists();
 
             if (!$isExamTeacher && !$isAssignedAssistant) {
@@ -1203,7 +1235,7 @@ class CoreDataStorage
         $authenticatedUserId = (int) auth()->id();
         $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
         $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->where('auxiliar_id', $authenticatedUserId)
+            ->assignedToAssistant($authenticatedUserId)
             ->exists();
 
         if (!$isExamTeacher && !$isAssignedAssistant) {
@@ -1314,7 +1346,7 @@ class CoreDataStorage
         $authenticatedUserId = (int) auth()->id();
         $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
         $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->where('auxiliar_id', $authenticatedUserId)
+            ->assignedToAssistant($authenticatedUserId)
             ->exists();
 
         if (!$isExamTeacher && !$isAssignedAssistant) {
@@ -1442,7 +1474,7 @@ class CoreDataStorage
         $authenticatedUserId = (int) auth()->id();
         $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
         $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->where('auxiliar_id', $authenticatedUserId)
+            ->assignedToAssistant($authenticatedUserId)
             ->exists();
 
         if (!$isExamTeacher && !$isAssignedAssistant) {
@@ -1558,7 +1590,7 @@ class CoreDataStorage
         $authenticatedUserId = (int) auth()->id();
         $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
         $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->where('auxiliar_id', $authenticatedUserId)
+            ->assignedToAssistant($authenticatedUserId)
             ->exists();
 
         if (!$isExamTeacher && !$isAssignedAssistant) {
@@ -3454,4 +3486,3 @@ class CoreDataStorage
         return true;
     }
 }
-

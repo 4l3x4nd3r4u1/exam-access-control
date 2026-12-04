@@ -11,6 +11,11 @@ export interface ControlExamRoom {
     full_name: string | null;
     since: string | null;
   } | null;
+  occupied_operators?: {
+    user_id: number;
+    full_name: string | null;
+    since: string | null;
+  }[];
   occupied_by_me?: boolean;
 }
 

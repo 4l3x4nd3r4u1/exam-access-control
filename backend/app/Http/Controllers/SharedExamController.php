@@ -566,7 +566,16 @@ class SharedExamController extends Controller
                     }
 
                     $savedExtraRoomIds[] = $roomId;
-                    $auxiliarId = !empty($extra['auxiliar_id']) ? (int) $extra['auxiliar_id'] : null;
+                    $previousAuxiliarId = DB::table('examen_aula')
+                        ->where('examen_id', $exam->id)
+                        ->where('aula_id', $roomId)
+                        ->value('auxiliar_id');
+
+                    $hasAssistantInput = array_key_exists('auxiliar_id', $extra);
+
+                    $auxiliarId = $hasAssistantInput
+                        ? (!empty($extra['auxiliar_id']) ? (int) $extra['auxiliar_id'] : null)
+                        : ($previousAuxiliarId !== null ? (int) $previousAuxiliarId : null);
 
                     DB::table('examen_aula')->updateOrInsert(
                         ['examen_id' => $exam->id, 'aula_id' => $roomId],
@@ -576,6 +585,28 @@ class SharedExamController extends Controller
                             'updated_at' => now(),
                         ]
                     );
+
+                   if ($hasAssistantInput && $auxiliarId === null) {
+                        DB::table('examen_aula_auxiliar')
+                            ->where('examen_id', $exam->id)
+                            ->where('aula_id', $roomId)
+                            ->delete();
+                    } elseif ($hasAssistantInput && $previousAuxiliarId !== null &&
+                        (int) $previousAuxiliarId !== $auxiliarId) {
+                        DB::table('examen_aula_auxiliar')
+                            ->where('examen_id', $exam->id)
+                            ->where('aula_id', $roomId)
+                            ->where('auxiliar_id', $previousAuxiliarId)
+                            ->delete();
+                    }
+
+                    if ($auxiliarId !== null) {
+                        DB::table('examen_aula_auxiliar')->insertOrIgnore([
+                            'examen_id' => $exam->id,
+                            'aula_id' => $roomId,
+                            'auxiliar_id' => $auxiliarId,
+                        ]);
+                    }
 
                     $allAllocations[$roomId] = ($allAllocations[$roomId] ?? 0) + $assignedCap;
                 }
