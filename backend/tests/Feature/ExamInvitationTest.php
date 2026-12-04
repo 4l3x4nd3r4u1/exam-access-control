@@ -95,7 +95,8 @@ class ExamInvitationTest extends TestCase
         );
     }
 
-    public function test_invited_teacher_gets_immediate_exam_access_without_accepting(): void
+    
+    public function test_invited_teacher_can_see_pending_shared_exam_without_accepting(): void
     {
         Mail::fake();
 
@@ -109,25 +110,25 @@ class ExamInvitationTest extends TestCase
         $inviteeHeaders = $this->headersFor($this->invitee);
 
         $this->withHeaders($inviteeHeaders)
-            ->getJson("/api/teachers/{$this->invitee->id}/courses")
+            ->getJson('/api/shared-exams')
             ->assertOk()
-            ->assertJsonFragment([
-                'course_group_id' => (string) $this->courseGroup->id,
-                'can_interact' => true,
-            ]);
+            ->assertJsonPath('data.0.status', 'PENDIENTE')
+            ->assertJsonPath('data.0.is_co_teacher', true)
+            ->assertJsonPath('data.0.exam.exam_id', $this->exam->id);
 
         $this->withHeaders($inviteeHeaders)
             ->getJson("/api/courses/{$this->courseGroup->id}/exams")
             ->assertOk()
             ->assertJsonFragment([
-                'exam_id' => (string) $this->exam->id,
-            ]);
+            'exam_id' => (string) $this->exam->id,
+        ]);
 
         $this->withHeaders($this->headersFor($this->otherTeacher))
-            ->getJson("/api/courses/{$this->courseGroup->id}/exams")
+            ->getJson('/api/shared-exams')
             ->assertOk()
             ->assertJsonCount(0, 'data');
     }
+
 
     public function test_invitation_cannot_be_duplicated(): void
     {
