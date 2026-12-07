@@ -18,7 +18,7 @@ interface DetailedExamReportViewProps {
   onLogout: () => void;
 }
 
-type EventFilterTab = 'ALL' | 'INGRESO' | 'OBSERVACION' | 'EXPULSION';
+type EventFilterTab = 'ALL' | 'INGRESO' | 'OBSERVACION' | 'EXPULSION' | 'INCIDENTE';
 
 const EVENT_TYPE_LABEL: Record<DetailedExamEventType, string> = {
   EXPULSION: 'Expulsión',
@@ -87,13 +87,21 @@ function Topbar({
   );
 }
 
+const DEFAULT_EXAM_TYPES = [
+  'PRIMER PARCIAL',
+  'SEGUNDO PARCIAL',
+  'EXAMEN FINAL',
+  'SEGUNDA INSTANCIA',
+  'EXAMEN DE MESA',
+];
+
 export function DetailedExamReportView({
   onBack,
   onLogout,
 }: DetailedExamReportViewProps) {
   // Listado de exámenes finalizados
   const [exams, setExams] = useState<FinishedExamItem[]>([]);
-  const [examTypes, setExamTypes] = useState<string[]>([]);
+  const [examTypes, setExamTypes] = useState<string[]>(DEFAULT_EXAM_TYPES);
   const [gestiones, setGestiones] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [selectedType, setSelectedType] = useState('');
@@ -130,7 +138,9 @@ export function DetailedExamReportView({
         gestion: nextGestion || undefined,
       });
       setExams(result.exams);
-      setExamTypes(result.examTypes);
+      setExamTypes(
+        result.examTypes.length > 0 ? result.examTypes : DEFAULT_EXAM_TYPES,
+      );
       setGestiones(result.gestiones);
     } catch (err) {
       setListError(
@@ -151,7 +161,9 @@ export function DetailedExamReportView({
       .then((result) => {
         if (!active) return;
         setExams(result.exams);
-        setExamTypes(result.examTypes);
+        setExamTypes(
+        result.examTypes.length > 0 ? result.examTypes : DEFAULT_EXAM_TYPES,
+      );
         setGestiones(result.gestiones);
       })
       .catch((err) => {
@@ -372,11 +384,6 @@ export function DetailedExamReportView({
     const filteredEvents =
       detail?.events.filter((ev) => {
         if (activeTab === 'ALL') return true;
-        if (activeTab === 'OBSERVACION') {
-          return (
-            ev.category === 'OBSERVACION' || ev.category === 'INCIDENTE'
-          );
-        }
         return ev.category === activeTab;
       }) ?? [];
 
@@ -454,7 +461,13 @@ export function DetailedExamReportView({
             <h2 className="der-section-title">Resumen de lo registrado</h2>
 
             <section className="der-kpi-grid" aria-label="Resumen cuantitativo">
-              <div className="der-kpi-card">
+              <div
+                className={`der-kpi-card is-interactive ${activeTab === 'INGRESO' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab(activeTab === 'INGRESO' ? 'ALL' : 'INGRESO')}
+                role="button"
+                tabIndex={0}
+                title="Filtrar por Ingresos"
+              >
                 <div className="der-kpi-top">
                   <span className="der-kpi-dot is-green" aria-hidden="true" />
                   <strong>
@@ -464,7 +477,13 @@ export function DetailedExamReportView({
                 <span>Ingresos registrados</span>
               </div>
 
-              <div className="der-kpi-card">
+              <div
+                className={`der-kpi-card is-interactive ${activeTab === 'OBSERVACION' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab(activeTab === 'OBSERVACION' ? 'ALL' : 'OBSERVACION')}
+                role="button"
+                tabIndex={0}
+                title="Filtrar por Observaciones"
+              >
                 <div className="der-kpi-top">
                   <span className="der-kpi-dot is-amber" aria-hidden="true" />
                   <strong>{detail.summary.total_observations}</strong>
@@ -472,7 +491,13 @@ export function DetailedExamReportView({
                 <span>Observaciones</span>
               </div>
 
-              <div className="der-kpi-card">
+              <div
+                className={`der-kpi-card is-interactive ${activeTab === 'EXPULSION' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab(activeTab === 'EXPULSION' ? 'ALL' : 'EXPULSION')}
+                role="button"
+                tabIndex={0}
+                title="Filtrar por Expulsiones"
+              >
                 <div className="der-kpi-top">
                   <span className="der-kpi-dot is-red" aria-hidden="true" />
                   <strong>{detail.summary.total_expulsions}</strong>
@@ -480,7 +505,13 @@ export function DetailedExamReportView({
                 <span>Expulsiones</span>
               </div>
 
-              <div className="der-kpi-card">
+              <div
+                className={`der-kpi-card is-interactive ${activeTab === 'INCIDENTE' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab(activeTab === 'INCIDENTE' ? 'ALL' : 'INCIDENTE')}
+                role="button"
+                tabIndex={0}
+                title="Filtrar por Incidentes"
+              >
                 <div className="der-kpi-top">
                   <span className="der-kpi-dot is-blue" aria-hidden="true" />
                   <strong>{detail.summary.total_incidents}</strong>
@@ -527,6 +558,15 @@ export function DetailedExamReportView({
                 onClick={() => setActiveTab('EXPULSION')}
               >
                 Expuls.
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'INCIDENTE'}
+                className={`der-tab ${activeTab === 'INCIDENTE' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('INCIDENTE')}
+              >
+                Incidentes
               </button>
             </div>
 

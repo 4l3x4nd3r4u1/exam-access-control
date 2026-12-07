@@ -23,9 +23,25 @@ export function abbreviateExamType(value: string): string {
     .join('');
 }
 
-/** "2026-10-24 15:45:00" -> "15:45" */
+/** Convierte el timestamp UTC del backend a la hora local de Bolivia. */
 export function formatCheckInTime(value: string | null): string {
   if (!value) return '-';
-  const match = value.match(/(\d{2}:\d{2})/);
-  return match ? match[1] : value;
+
+  const normalized = value.includes('T')
+    ? value
+    : value.replace(' ', 'T');
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/.test(normalized);
+  const date = new Date(hasTimezone ? normalized : `${normalized}Z`);
+
+  if (Number.isNaN(date.getTime())) {
+    const match = value.match(/(\d{2}:\d{2})/);
+    return match ? match[1] : value;
+  }
+
+  return new Intl.DateTimeFormat('es-BO', {
+    timeZone: 'America/La_Paz',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
 }

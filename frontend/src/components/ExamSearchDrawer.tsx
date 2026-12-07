@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import './controlAssignment.css';
+
 import { BottomDrawer } from './BottomDrawer';
-import { AssignControlResponsibles } from './AssignControlResponsibles';
 import { examAccessService } from '../services/examAccessService';
 import { abbreviateExamType, formatExamType } from '../utils/examFormat';
 import { EXAM_STATUS_LABEL, getExamStatus } from '../utils/examStatus';
@@ -11,22 +10,18 @@ import type {
   ControlExamRoom,
   ControlExamStatus,
 } from '../types/examAccess';
-import { controlPointRotationService } from '../services/controlPointRotationService';
-import type { ControlPoint } from '../types/controlPointRotation';
 
 interface ExamSearchDrawerProps {
   isOpen: boolean;
-  currentUserId: number;
   onClose: () => void;
-  onSelect: (
-    exam: ControlExam,
-    room: ControlExamRoom,
-    points: ControlPoint[],
-  ) => void;
+  /** Examen elegido y el aula del usuario que actúa como punto de control. */
+  onSelect: (exam: ControlExam, room: ControlExamRoom) => void;
 }
 
 const ALL = '';
+const CONTROL_POINT_REFRESH_MS = 3000;
 
+/** Tipos de examen del filtro, en el orden de tipo.png. */
 const EXAM_TYPE_OPTIONS = [
   'PRIMER PARCIAL',
   'SEGUNDO PARCIAL',
@@ -52,176 +47,79 @@ function StatusIcon({ status }: { status: ControlExamStatus }) {
 }
 
 function ExamSearchContent({
-  currentUserId,
   onClose,
   onSelect,
 }: Omit<ExamSearchDrawerProps, 'isOpen'>) {
   const [exams, setExams] = useState<ControlExam[]>([]);
+  const [selectedExam, setSelectedExam] = useState<ControlExam | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [type, setType] = useState(ALL);
   const [status, setStatus] = useState<ControlExamStatus | typeof ALL>(ALL);
   const [year, setYear] = useState(ALL);
-  const [menuExamId, setMenuExamId] = useState<string | null>(null);
-  const [assignmentExam, setAssignmentExam] = useState<ControlExam | null>(null);
-  const [selectedExam, setSelectedExam] = useState<ControlExam | null>(null);
-  const [controlPoints, setControlPoints] = useState<ControlPoint[]>([]);
-  const [selectedRoomId, setSelectedRoomId] = useState<number | null>(null);
-  const [isSelectingPoint, setIsSelectingPoint] = useState(false);
-  const [pointError, setPointError] = useState<string | null>(null);
+  const [claimingRoomId, setClaimingRoomId] = useState<string | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
+    let isRequestInFlight = false;
+    let isInitialLoad = true;
 
-    examAccessService
-      .getExams()
-      .then((items) => {
-        if (isMounted) setExams(items);
-      })
-      .catch((requestError: unknown) => {
-        if (isMounted) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : 'No se pudo cargar la lista de exámenes.',
-          );
-        }
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
+    const loadExams = () => {
+      if (isRequestInFlight) return;
+      isRequestInFlight = true;
+
+      examAccessService
+        .getExams()
+        .then((items) => {
+          if (!isMounted) return;
+
+          setExams(items);
+          setSelectedExam((current) => {
+            if (!current) return current;
+
+            return (
+              items.find((exam) => exam.exam_id === current.exam_id) ?? current
+            );
+          });
+          setError(null);
+        })
+        .catch((requestError: unknown) => {
+          if (isMounted && isInitialLoad) {
+            setError(
+              requestError instanceof Error
+                ? requestError.message
+                : 'No se pudo cargar la lista de exámenes.',
+            );
+          }
+        })
+        .finally(() => {
+          isRequestInFlight = false;
+          if (isMounted && isInitialLoad) setIsLoading(false);
+          isInitialLoad = false;
+        });
+    };
+
+    loadExams();
+    const refreshTimer = window.setInterval(
+      loadExams,
+      CONTROL_POINT_REFRESH_MS,
+    );
 
     return () => {
       isMounted = false;
+      window.clearInterval(refreshTimer);
     };
   }, []);
-
-  async function openRoom(exam: ControlExam, room: ControlExamRoom, points: ControlPoint[]) {
-    const roomPoints = points.filter(
-      (point) => point.room_id === Number(room.room_id),
-    );
-    const currentPoint = roomPoints.find((point) => point.is_current);
-    const initialPoint = currentPoint ?? roomPoints.find(
-      (point) => point.control_type === 'ENTRY',
-    );
-
-    if (!initialPoint) {
-      throw new Error('El aula no tiene un punto de control disponible.');
-    }
-
-    if (!currentPoint) {
-      await controlPointRotationService.join(exam.exam_id, initialPoint.id);
-    }
-
-    onSelect(exam, room, roomPoints.map((point) => ({
-      ...point,
-      is_current: point.id === initialPoint.id,
-    })));
-  }
-
-  async function handleExamSelection(exam: ControlExam) {
-    if (isSelectingPoint) return;
-    setIsSelectingPoint(true);
-    setMenuExamId(null);
-    setPointError(null);
-    setSelectedRoomId(null);
-
-    try {
-      const response = await controlPointRotationService.getControlPoints(exam.exam_id);
-      const activePoints = response.control_points.filter((point) => point.is_active);
-
-      if (activePoints.length === 0) {
-        throw new Error('No existen aulas disponibles.');
-      }
-
-      if (response.current_assignment) {
-        const currentPoint = activePoints.find(
-          (point) => point.id === response.current_assignment?.control_point_id,
-        );
-        const currentRoom = exam.rooms.find(
-          (room) => Number(room.room_id) === currentPoint?.room_id,
-        );
-        if (!currentPoint || !currentRoom) {
-          throw new Error('No se encontró el aula de tu asignación activa.');
-        }
-        await openRoom(exam, currentRoom, activePoints.map((point) => ({
-          ...point,
-          is_current: point.id === currentPoint.id,
-        })));
-        return;
-      }
-
-      const assignedRooms = exam.rooms.filter(
-        (room) => room.assistant_id !== null && Number(room.assistant_id) === Number(currentUserId),
-      );
-
-      if (assignedRooms.length === 1) {
-        await openRoom(exam, assignedRooms[0], activePoints);
-        return;
-      }
-
-      const availableRoomIds = new Set(activePoints.map((point) => point.room_id));
-      const availableExamRooms = exam.rooms.filter((room) =>
-        availableRoomIds.has(Number(room.room_id)) && room.can_interact,
-      );
-
-      if (availableExamRooms.length === 1) {
-        await openRoom(exam, availableExamRooms[0], activePoints);
-        return;
-      }
-
-      if (availableExamRooms.length === 0) {
-        throw new Error('No existen aulas disponibles.');
-      }
-
-      setControlPoints(activePoints.filter((point) =>
-        availableExamRooms.some((room) => Number(room.room_id) === point.room_id),
-      ));
-      setSelectedExam(exam);
-    } catch (requestError: unknown) {
-      setPointError(requestError instanceof Error ? requestError.message : 'No se pudo iniciar el control del examen.');
-    } finally {
-      setIsSelectingPoint(false);
-    }
-  }
-
-  async function handlePointSelection() {
-    if (!selectedExam || selectedRoomId === null || isSelectingPoint) return;
-
-    const room = selectedExam.rooms.find(
-      (item) => Number(item.room_id) === selectedRoomId,
-    );
-
-    if (!room) {
-      setPointError('No se encontró el aula seleccionada.');
-      return;
-    }
-
-    setIsSelectingPoint(true);
-    setPointError(null);
-
-    try {
-      await openRoom(selectedExam, room, controlPoints);
-    } catch (requestError: unknown) {
-      setPointError(requestError instanceof Error ? requestError.message : 'No se pudo iniciar el control del aula.');
-    } finally {
-      setIsSelectingPoint(false);
-    }
-  }
-
-  function handleBackToExams() {
-    setSelectedExam(null);
-    setControlPoints([]);
-    setSelectedRoomId(null);
-    setPointError(null);
-  }
 
   const rows = useMemo(
     () =>
       exams.map((exam) => ({
         exam,
         status: getExamStatus(exam),
+        canInteract:
+          exam.can_interact ?? exam.rooms.some((item) => item.can_interact),
       })),
     [exams],
   );
@@ -245,7 +143,6 @@ function ExamSearchContent({
       ) {
         return false;
       }
-
       if (status !== ALL && row.status !== status) return false;
       if (year !== ALL && !row.exam.date.startsWith(year)) return false;
       if (!query) return true;
@@ -256,79 +153,140 @@ function ExamSearchContent({
     });
   }, [rows, search, type, status, year]);
 
-  const availableRooms = useMemo(
-    () =>
-      Array.from(
-        new Map(
-          controlPoints.map((point) => [
-            point.room_id,
-            {
-              id: point.room_id,
-              name: point.room_name,
-            },
-          ]),
-        ).values(),
-      ),
-    [controlPoints],
-  );
+  const closeDrawer = () => {
+    setSelectedExam(null);
+    setRoomError(null);
+    onClose();
+  };
 
-  if (assignmentExam) {
-    return <AssignControlResponsibles exam={assignmentExam} currentUserId={currentUserId} onBack={() => setAssignmentExam(null)} />;
-  }
+  const selectRoom = async (room: ControlExamRoom) => {
+    if (!selectedExam || !room.can_interact) return;
+
+    const currentRoom = selectedExam.rooms.find((item) => item.occupied_by_me);
+    if (currentRoom && currentRoom.room_id !== room.room_id) return;
+
+    setClaimingRoomId(room.room_id);
+    setRoomError(null);
+
+    try {
+      await examAccessService.claimControlPoint(
+        selectedExam.exam_id,
+        room.room_id,
+      );
+      onSelect(selectedExam, room);
+    } catch (requestError: unknown) {
+      setRoomError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'No se pudo ocupar el punto de control.',
+      );
+    } finally {
+      setClaimingRoomId(null);
+    }
+  };
 
   if (selectedExam) {
+    const selectedStatus = getExamStatus(selectedExam);
+    const canSelectRoom =
+      selectedStatus === 'EN_CURSO' &&
+      (selectedExam.can_interact ??
+        selectedExam.rooms.some((item) => item.can_interact));
+    const ownRoomId = selectedExam.rooms.find(
+      (room) => room.occupied_by_me,
+    )?.room_id;
+
     return (
       <div className="cg-drawer">
-        <h2>Seleccionar aula</h2>
-
-        <p>{selectedExam.subject_name}</p>
-
-        <div className="cg-count">
-          <span>Aulas disponibles</span>
-          <strong>{availableRooms.length}</strong>
+        <div className="cg-subview-header">
+          <button
+            type="button"
+            className="cg-back-button"
+            onClick={() => {
+              setRoomError(null);
+              setSelectedExam(null);
+            }}
+            aria-label="Volver a la lista de exámenes"
+          >
+            ←
+          </button>
+          <div>
+            <strong>{selectedExam.subject_name}</strong>
+            <span>
+              G{selectedExam.group} · {formatExamType(selectedExam.exam_type)}
+            </span>
+          </div>
         </div>
 
-        <div className="cg-list">
-          {availableRooms.map((room) => (
-            <label className="cg-row" key={room.id}>
-              <input
-                type="radio"
-                name="control-room"
-                checked={selectedRoomId === room.id}
-                disabled={isSelectingPoint}
-                onChange={() => {
-                  setSelectedRoomId(room.id);
-                  setPointError(null);
-                }}
-              />
+        {!canSelectRoom ? (
+          <p className="cg-feedback">
+            Solo puedes seleccionar un punto de control cuando el examen está
+            en curso y tienes autorización.
+          </p>
+        ) : (
+          <>
+            <div className="cg-count">
+              <span>Selecciona un punto de control</span>
+              <strong>{selectedExam.rooms.length}</strong>
+            </div>
+            {roomError && (
+              <p className="cg-feedback cg-error" role="alert">
+                {roomError}
+              </p>
+            )}
+            <div className="cg-list" role="list" aria-label="Puntos de control">
+              {selectedExam.rooms.map((room) => {
+                const occupiedOperators = room.occupied_operators ?? [];
+                const occupiedByOther =
+                  room.occupied === true && !room.occupied_by_me;
+                const blockedByOwnSession =
+                  ownRoomId !== undefined && room.room_id !== ownRoomId;
+                const isClaiming = claimingRoomId === room.room_id;
+                const occupancyLabel = room.occupied_by_me
+                  ? `En uso por ti${occupiedOperators.length > 1 ? ` y ${occupiedOperators.length - 1} más` : ''}`
+                  : occupiedOperators.length > 0
+                    ? `En uso por ${occupiedOperators.length} operador(es)`
+                    : room.occupied_by?.full_name
+                      ? `En uso por ${room.occupied_by.full_name}`
+                      : occupiedByOther
+                        ? 'En uso'
+                        : 'Libre';
 
-              <span className="cg-row-name">{room.name}</span>
-            </label>
-          ))}
+                return (
+                  <button
+                    type="button"
+                    role="listitem"
+                    className={`cg-row cg-room-row${!room.can_interact || blockedByOwnSession ? ' is-disabled' : ''}`}
+                    key={room.room_id}
+                    disabled={
+                      !room.can_interact ||
+                      blockedByOwnSession ||
+                      claimingRoomId !== null
+                    }
+                    onClick={() => void selectRoom(room)}
+                    title={
+                      blockedByOwnSession
+                        ? 'Primero libera el punto de control que ya ocupas.'
+                        : undefined
+                    }
+                  >
+                    <span className="cg-row-name">{room.room_name}</span>
+                    <span
+                      className={`cg-room-state${occupiedOperators.length > 0 || occupiedByOther ? ' is-occupied' : ''}`}
+                    >
+                      {occupancyLabel}
+                    </span>
+                    <span className="cg-mine-arrow" aria-hidden="true">
+                      {isClaiming ? '…' : room.occupied_by_me ? '✓' : '›'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
 
-          {pointError && (
-            <p className="cg-feedback cg-error" role="alert">
-              {pointError}
-            </p>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="cg-cancel"
-          disabled={selectedRoomId === null || isSelectingPoint}
-          onClick={handlePointSelection}
-        >
-          Continuar
-        </button>
-
-        <button
-          type="button"
-          className="cg-cancel"
-          disabled={isSelectingPoint}
-          onClick={handleBackToExams}
-        >
-          Volver
+        <button type="button" className="cg-cancel" onClick={closeDrawer}>
+          Cancelar
         </button>
       </div>
     );
@@ -426,43 +384,28 @@ function ExamSearchContent({
           </p>
         )}
 
-        {pointError && (
-          <p className="cg-feedback cg-error" role="alert">
-            {pointError}
-          </p>
-        )}
-
         {!isLoading &&
           !error &&
-          visibleRows.map(({ exam, status: examStatus }) => {
-            const canOpen = examStatus === 'EN_CURSO' && exam.rooms.some((room) => room.can_interact);
-
-            const canAssign = Boolean(exam.can_assign_responsibles) && examStatus !== 'FINALIZADO';
-            const canPrepare = canAssign && examStatus === 'PROXIMAMENTE';
-            const canSelect = canOpen || canPrepare;
-            const menuOpen = menuExamId === exam.exam_id;
+          visibleRows.map(({ exam, status: examStatus, canInteract }) => {
+            const canOpen = examStatus === 'EN_CURSO' && canInteract;
 
             return (
-              <div key={exam.exam_id} role="listitem" className="ec-assignment-item">
-                <div className="ec-assignment-row">
               <button
                 type="button"
-                className={`cg-row${canSelect ? '' : ' is-disabled'}`}
-                disabled={!canSelect || isSelectingPoint}
+                role="listitem"
+                className={`cg-row${canOpen ? '' : ' is-disabled'}`}
+                key={exam.exam_id}
+                disabled={!canOpen}
                 title={
-                  canPrepare
-                    ? 'Asignar responsables antes del examen'
-                    : canOpen
-                      ? undefined
+                  canOpen
+                    ? undefined
+                    : !canInteract
+                      ? 'No tienes autorización para controlar este examen.'
                       : 'Solo se pueden controlar exámenes en curso.'
                 }
                 onClick={() => {
-                  if (canPrepare) {
-                    setMenuExamId(null);
-                    setAssignmentExam(exam);
-                    return;
-                  }
-                  if (canOpen) void handleExamSelection(exam);
+                  setRoomError(null);
+                  setSelectedExam(exam);
                 }}
               >
                 <span className="cg-row-name">{exam.subject_name}</span>
@@ -471,40 +414,17 @@ function ExamSearchContent({
                   {abbreviateExamType(exam.exam_type)}
                 </span>
                 <StatusIcon status={examStatus} />
+                {canOpen && <span className="cg-mine-arrow" aria-hidden="true">›</span>}
               </button>
-                  {canAssign && (
-                    <button
-                      type="button"
-                      className="ec-assignment-menu-toggle"
-                      aria-label={`Opciones de ${exam.subject_name}, grupo ${exam.group}`}
-                      aria-expanded={menuOpen}
-                      disabled={isSelectingPoint}
-                      onClick={() => setMenuExamId(menuOpen ? null : exam.exam_id)}
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <circle cx="12" cy="5" r="1.7" />
-                        <circle cx="12" cy="12" r="1.7" />
-                        <circle cx="12" cy="19" r="1.7" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-                {canAssign && menuOpen && (
-                  <div className="ec-assignment-menu">
-                    <button type="button" disabled={isSelectingPoint} onClick={() => {
-                      setMenuExamId(null);
-                      setAssignmentExam(exam);
-                    }}>
-                      Asignar responsables
-                    </button>
-                  </div>
-                )}
-              </div>
             );
           })}
+
+        {!isLoading && !error && visibleRows.length === 0 && (
+          <p className="cg-feedback">No se encontraron exámenes.</p>
+        )}
       </div>
 
-      <button type="button" className="cg-cancel" onClick={onClose}>
+      <button type="button" className="cg-cancel" onClick={closeDrawer}>
         Cancelar
       </button>
     </div>
@@ -513,7 +433,6 @@ function ExamSearchContent({
 
 export function ExamSearchDrawer({
   isOpen,
-  currentUserId,
   onClose,
   onSelect,
 }: ExamSearchDrawerProps) {
@@ -523,7 +442,8 @@ export function ExamSearchDrawer({
       onClose={onClose}
       ariaLabel="Buscar examen para control de acceso"
     >
-      <ExamSearchContent currentUserId={currentUserId} onClose={onClose} onSelect={onSelect} />
+      {/* Se monta solo con el drawer abierto: cada apertura empieza limpia. */}
+      <ExamSearchContent onClose={onClose} onSelect={onSelect} />
     </BottomDrawer>
   );
 }

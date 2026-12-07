@@ -24,9 +24,11 @@ interface TeacherCoursesViewProps {
 
 const courseIcons = [subjectIconOne, subjectIconTwo];
 
-function courseIcon(subjectCode: string): string {
+function courseIcon(subjectCode?: string | number | null): string {
+  const str = String(subjectCode ?? '');
+  if (!str) return courseIcons[0];
   const index =
-    [...subjectCode].reduce(
+    [...str].reduce(
       (total, character) =>
         total + character.charCodeAt(0),
       0,
@@ -140,22 +142,16 @@ export function TeacherCoursesView({
       );
     }
 
-    if (mode === 'SCHEDULE_EXAM') {
+    if (mode === 'VIEW') {
       return (
-        <main className="app-shell teacher-course-detail-screen">
-          <ScheduleExamDrawer
-            isOpen
-            course={selectedCourse.course}
-            onClose={() =>
-              setSelectedCourse(null)
-            }
-          />
-        </main>
+        <TeacherStudentsView
+          course={selectedCourse.course}
+          allowStatusEdit={false}
+          onBack={() => setSelectedCourse(null)}
+          onLogout={onLogout}
+        />
       );
     }
-
-    // Si no es un modo con vista secundaria, cerramos la selección
-    setSelectedCourse(null);
   }
 
   const Container = presentation === 'drawer' ? 'div' : 'main';
@@ -362,6 +358,14 @@ export function TeacherCoursesView({
       >
         Cerrar
       </button>
+
+      {selectedCourse && mode === 'SCHEDULE_EXAM' && (
+        <ScheduleExamDrawer
+          isOpen={Boolean(selectedCourse)}
+          course={selectedCourse.course}
+          onClose={() => setSelectedCourse(null)}
+        />
+      )}
     </Container>
   );
 }

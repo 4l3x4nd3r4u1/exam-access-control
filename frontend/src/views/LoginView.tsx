@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import logoSvg from '../assets/Group 9.svg';
 import { authService } from '../services/authService';
 import type { UserSession } from '../types/auth';
@@ -8,26 +8,23 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onLoginSuccess }: LoginViewProps) {
-  const [identifier, setIdentifier] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const submitting = useRef(false);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!identifier.trim() || !password || submitting.current) return;
+    if (!email || !password) return;
 
-    submitting.current = true;
     setError(null);
     setIsLoading(true);
     try {
-      const session = await authService.login(identifier, password);
+      const session = await authService.login(email, password);
       onLoginSuccess(session);
     } catch (requestError: unknown) {
       setError(requestError instanceof Error ? requestError.message : 'No se pudo iniciar sesión.');
     } finally {
-      submitting.current = false;
       setIsLoading(false);
     }
   };
@@ -45,27 +42,24 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
       <form className="login-form" onSubmit={handleSubmit}>
         <div className="input-card">
-          <label htmlFor="identifier-input" className="input-label">CI o correo</label>
+          <label htmlFor="email-input" className="input-label">Correo</label>
           <div className="input-field-wrapper">
             <input
-              id="identifier-input"
-              type="text"
+              id="email-input"
+              type="email"
               className="text-input"
-              value={identifier}
-              onChange={(event) => setIdentifier(event.target.value)}
-              placeholder="CI o correo electrónico"
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              maxLength={150}
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="docente@umss.edu.bo"
+              autoComplete="email"
               required
             />
-            {identifier && (
+            {email && (
               <button
                 type="button"
                 className="clear-btn"
-                onClick={() => setIdentifier('')}
-                aria-label="Limpiar CI o correo"
+                onClick={() => setEmail('')}
+                aria-label="Limpiar correo"
               >
                 ✕
               </button>
@@ -89,7 +83,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
           </div>
         </div>
 
-        <button type="submit" className="submit-btn" disabled={isLoading || !identifier.trim() || !password}>
+        <button type="submit" className="submit-btn" disabled={isLoading || !email || !password}>
           {isLoading ? 'Iniciando sesión...' : 'Empezar'}
         </button>
 

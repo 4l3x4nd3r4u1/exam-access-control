@@ -121,7 +121,7 @@ export const authService = {
   },
 
   async login(
-    identifier: string,
+    email: string,
     password: string,
   ): Promise<UserSession> {
     const response = await apiRequest<LoginResponse>(
@@ -132,7 +132,7 @@ export const authService = {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          identifier: identifier.trim(),
+          email: email.trim().toLowerCase(),
           password,
         }),
       },

@@ -5,6 +5,18 @@ export interface ControlExamRoom {
   assistant_id: number | null;
   /** El usuario autenticado puede usar esta aula como punto de control. */
   can_interact: boolean;
+  occupied?: boolean;
+  occupied_by?: {
+    user_id: number;
+    full_name: string | null;
+    since: string | null;
+  } | null;
+  occupied_operators?: {
+    user_id: number;
+    full_name: string | null;
+    since: string | null;
+  }[];
+  occupied_by_me?: boolean;
 }
 
 export interface ControlExam {
@@ -18,12 +30,64 @@ export interface ControlExam {
   end_time: string;
   general_rules: string[];
   rooms: ControlExamRoom[];
-  can_assign_responsibles?: boolean;
+  /** The authenticated user can operate any control point in this exam. */
+  can_interact?: boolean;
 }
 
 export interface ControlExamsResponse {
   success: boolean;
   data: ControlExam[];
+  message: string;
+}
+
+export interface ControlPointSessionResponse {
+  success: boolean;
+  data: {
+    session: {
+      id: number;
+      exam_id: number;
+      room_id: number;
+      room_name: string | null;
+      operator_id: number;
+      operator_name: string | null;
+      started_at: string;
+      ended_at: string | null;
+      last_activity_at: string;
+      active: boolean;
+    } | null;
+  };
+  message: string;
+}
+
+export interface ExamTimerData {
+  exam_id: number;
+  server_now: string;
+  end_at: string;
+  seconds_remaining: number;
+  warning_threshold_seconds: number;
+  extension_used: boolean;
+  can_extend: boolean;
+  extension: {
+    id: number;
+    minutes: number;
+    end_at: string;
+  } | null;
+}
+
+export interface ExamTimerResponse {
+  success: boolean;
+  data: ExamTimerData;
+  message: string;
+}
+
+export interface ExamExtensionResponse {
+  success: boolean;
+  data: {
+    exam_id: number;
+    minutes: number;
+    end_at: string;
+    extension_id: number;
+  };
   message: string;
 }
 

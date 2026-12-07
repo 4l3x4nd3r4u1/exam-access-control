@@ -30,6 +30,12 @@ class ExamInvitationService
             );
         }
 
+        if ($this->isExamFinished($exam)) {
+            throw ValidationException::withMessages([
+                'exam' => 'No se puede enviar invitaciones a un examen que ya ha finalizado.',
+            ]);
+        }
+
         if ((int) $inviter->id === $invitedTeacherId) {
             throw ValidationException::withMessages([
                 'invitedTeacherId' => 'No puedes invitarte a ti mismo.',
@@ -136,5 +142,23 @@ class ExamInvitationService
             'invitedTeacher',
             'inviter',
         ]);
+    }
+
+    private function isExamFinished(Exam $exam): bool
+    {
+        if (!$exam->fecha || !$exam->hora_fin) {
+            return false;
+        }
+
+        $dateStr = $exam->fecha instanceof \DateTimeInterface
+            ? $exam->fecha->format('Y-m-d')
+            : (string) $exam->fecha;
+
+        $end = \Carbon\CarbonImmutable::parse(
+            $dateStr . ' ' . $exam->hora_fin,
+            'America/La_Paz'
+        );
+
+        return $end->lessThan(\Carbon\CarbonImmutable::now('America/La_Paz'));
     }
 }

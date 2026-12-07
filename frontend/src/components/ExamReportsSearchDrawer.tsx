@@ -84,7 +84,7 @@ function ExamReportsSearchContent({
       }
 
       return !query || normalizeText(
-        `${exam.subject_name} ${exam.group} ${exam.exam_type}`,
+        `${exam.subject_name} ${exam.group}`,
       ).includes(query);
     });
   }, [exams, search, type, status, year]);

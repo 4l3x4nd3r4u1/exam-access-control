@@ -22,7 +22,7 @@ class AuthController extends Controller
     {
         try {
             $session = $this->coreDataStorage->authenticate(
-                $request->validated('identifier') ?? $request->validated('email'),
+                $request->input('email'),
                 $request->input('password')
             );
 

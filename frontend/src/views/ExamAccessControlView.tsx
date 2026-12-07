@@ -1,25 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 
 import { ConfirmModal } from '../components/ConfirmModal';
 import { courseService } from '../services/courseService';
 import { examAccessService } from '../services/examAccessService';
-import {abbreviateExamType,formatCheckInTime,formatExamType,} from '../utils/examFormat';
+import {
+  abbreviateExamType,
+  formatCheckInTime,
+  formatExamType,
+} from '../utils/examFormat';
 import { EXAM_STATUS_LABEL, getExamStatus } from '../utils/examStatus';
 import { normalizeText } from '../utils/searchHelper';
 import type { EnrolledStudent } from '../types/course';
-import type {AccessStudent,ControlExam,ControlExamRoom,DuringExamResponse, EntryCheckResponse,ExpulsionHistoryItem,} from '../types/examAccess';
-import type { ControlPoint } from '../types/controlPointRotation';
-import { ControlPointRotation } from '../components/ControlPointRotation';
-import { controlPointRotationService } from '../services/controlPointRotationService';
+import type {
+  AccessStudent,
+  ControlExam,
+  ControlExamRoom,
+  DuringExamResponse,
+  EntryCheckResponse,
+  ExamTimerData,
+  ExpulsionHistoryItem,
+} from '../types/examAccess';
 
 interface ExamAccessControlViewProps {
   exam: ControlExam;
+  /** Aula del usuario autenticado (punto de control). */
   room: ControlExamRoom;
-  points?: ControlPoint[];
-  point?: ControlPoint;
-  onPointChange?: (point: ControlPoint) => void;
-  rotationFeedback?: string | null;
   onBack: () => void;
 }
 
@@ -35,6 +41,18 @@ const EXCEPTIONAL_NOTE_DEFAULT =
   'Estudiante inhabilitado ingresa al examen bajo autorización';
 
 const MAX_SUGGESTIONS = 8;
+const EXTENSION_OPTIONS = [5, 10, 15];
+
+function formatCountdown(seconds: number): string {
+  const safeSeconds = Math.max(0, seconds);
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const remainingSeconds = safeSeconds % 60;
+
+  return hours > 0
+    ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -102,9 +120,9 @@ function ResultCard({ tone, title, detail, extra, history }: ResultCardProps) {
 function StudentLine({ student }: { student: AccessStudent | null }) {
   if (!student) return null;
 
-  return (    
+  return (
     <p className="ec-student-line">
-      {student.full_name} - CI: {student.ci} - COD SIS: {student.codigo_sis}
+      {student.full_name} · {student.codigo_sis}
     </p>
   );
 }
@@ -112,29 +130,26 @@ function StudentLine({ student }: { student: AccessStudent | null }) {
 export function ExamAccessControlView({
   exam,
   room,
-  points,
-  point,
-  onPointChange,
-  rotationFeedback,
   onBack,
 }: ExamAccessControlViewProps) {
-  const [tab, setTab] = useState<AccessTab>(
-  point?.control_type === 'DURING_EXAM'
-    ? 'DURING'
-    : 'ENTRY',
-);
-const activePoint = points?.find(
-  (item) =>
-    item.control_type ===
-    (tab === 'ENTRY' ? 'ENTRY' : 'DURING_EXAM'),
-) ?? point;
+  const [tab, setTab] = useState<AccessTab>('ENTRY');
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [isChangingPoint, setIsChangingPoint] = useState(false);
   const [feedback, setFeedback] = useState<
     { tone: 'ok' | 'error'; text: string } | null
   >(null);
+  const [isLeaving, setIsLeaving] = useState(false);
+  const [timerData, setTimerData] = useState<ExamTimerData | null>(null);
+  const [timerDeadlineMs, setTimerDeadlineMs] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [timerError, setTimerError] = useState<string | null>(null);
+  const [hasAskedExtension, setHasAskedExtension] = useState(false);
+  const [isExtensionPromptOpen, setIsExtensionPromptOpen] = useState(false);
+  const [selectedExtensionMinutes, setSelectedExtensionMinutes] = useState(10);
+  const [isExtending, setIsExtending] = useState(false);
+  const [extensionError, setExtensionError] = useState<string | null>(null);
+  const hasAutoExited = useRef(false);
 
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
@@ -143,6 +158,131 @@ const activePoint = points?.find(
   
   const [students, setStudents] = useState<EnrolledStudent[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+
+  const applyTimerData = useCallback((data: ExamTimerData) => {
+    const serverNowMs = Date.parse(data.server_now);
+    const endAtMs = Date.parse(data.end_at);
+    const deadlineMs = Number.isNaN(serverNowMs) || Number.isNaN(endAtMs)
+      ? Date.now() + data.seconds_remaining * 1000
+      : Date.now() + (endAtMs - serverNowMs);
+
+    setTimerData(data);
+    setTimerDeadlineMs(deadlineMs);
+    setRemainingSeconds(
+      Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)),
+    );
+  }, []);
+
+  const handleLeave = useCallback(() => {
+    if (isLeaving) return;
+    setIsLeaving(true);
+    onBack();
+  }, [isLeaving, onBack]);
+
+  useEffect(() => {
+    let isMounted = true;
+    let isRequestInFlight = false;
+
+    const loadTimer = async () => {
+      if (isRequestInFlight) return;
+      isRequestInFlight = true;
+
+      try {
+        const response = await examAccessService.getExamTimer(exam.exam_id);
+        if (isMounted) {
+          applyTimerData(response.data);
+          setTimerError(null);
+        }
+      } catch (requestError: unknown) {
+        if (isMounted) {
+          setTimerError(
+            requestError instanceof Error
+              ? requestError.message
+              : 'No se pudo actualizar el tiempo del examen.',
+          );
+        }
+      } finally {
+        isRequestInFlight = false;
+      }
+    };
+
+    void loadTimer();
+    const refreshTimer = window.setInterval(loadTimer, 5000);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(refreshTimer);
+    };
+  }, [applyTimerData, exam.exam_id]);
+
+  useEffect(() => {
+    if (timerDeadlineMs === null) return;
+
+    const updateCountdown = () => {
+      setRemainingSeconds(
+        Math.max(0, Math.ceil((timerDeadlineMs - Date.now()) / 1000)),
+      );
+    };
+
+    updateCountdown();
+    const countdownTimer = window.setInterval(updateCountdown, 1000);
+
+    return () => window.clearInterval(countdownTimer);
+  }, [timerDeadlineMs]);
+
+  useEffect(() => {
+    if (
+      remainingSeconds !== 0 ||
+      isLeaving ||
+      hasAutoExited.current
+    ) {
+      return;
+    }
+
+    hasAutoExited.current = true;
+    setIsExtensionPromptOpen(false);
+    handleLeave();
+  }, [handleLeave, isLeaving, remainingSeconds]);
+
+  useEffect(() => {
+    if (
+      hasAskedExtension ||
+      !timerData?.can_extend ||
+      remainingSeconds === null ||
+      remainingSeconds <= 0 ||
+      remainingSeconds > timerData.warning_threshold_seconds
+    ) {
+      return;
+    }
+
+    setHasAskedExtension(true);
+    setIsExtensionPromptOpen(true);
+  }, [hasAskedExtension, remainingSeconds, timerData]);
+
+  const extendExam = async () => {
+    if (isExtending) return;
+
+    setIsExtending(true);
+    setExtensionError(null);
+
+    try {
+      await examAccessService.extendExam(
+        exam.exam_id,
+        selectedExtensionMinutes,
+      );
+      const refreshedTimer = await examAccessService.getExamTimer(exam.exam_id);
+      applyTimerData(refreshedTimer.data);
+      setIsExtensionPromptOpen(false);
+    } catch (requestError: unknown) {
+      setExtensionError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'No se pudo extender el examen.',
+      );
+    } finally {
+      setIsExtending(false);
+    }
+  };
 
   // Descarta respuestas de búsquedas anteriores si ya se lanzó otra.
   const requestId = useRef(0);
@@ -159,7 +299,7 @@ const activePoint = points?.find(
         if (isMounted) setStudents(items);
       })
       .catch(() => {
-        /* Sin sugerencias: se puede buscar igual escribiendo CI completo. */
+        /* Sin sugerencias: se puede buscar igual escribiendo SIS o CI completo. */
       });
 
     return () => {
@@ -168,12 +308,16 @@ const activePoint = points?.find(
   }, [exam.course_group_id]);
 
   const suggestions = useMemo(() => {
-  const text = normalizeText(query);
-  if (!showSuggestions || text.length < 2) return [];
+    const text = normalizeText(query);
+    if (!showSuggestions || text.length < 2) return [];
 
-  return students
-    .filter((student) => normalizeText(student.ci).includes(text))
-    .slice(0, MAX_SUGGESTIONS);
+    return students
+      .filter((student) =>
+        normalizeText(
+          `${student.fullName} ${student.studentKey} ${student.ci}`,
+        ).includes(text),
+      )
+      .slice(0, MAX_SUGGESTIONS);
   }, [students, query, showSuggestions]);
 
   const resetResult = () => {
@@ -185,45 +329,12 @@ const activePoint = points?.find(
     setIsBusy(false);
   };
 
-  const changeTab = async (next: AccessTab) => {
-  if (next === tab || isChangingPoint) return;
-
-  const targetType = next === 'ENTRY' ? 'ENTRY' : 'DURING_EXAM';
-
-  const targetPoint = points?.find(
-    (item) => item.control_type === targetType,
-  );
-
-  if (!targetPoint) {
-    setFeedback({
-      tone: 'error',
-      text: 'No se encontró el punto de control correspondiente.',
-    });
-    return;
-  }
-
-  setIsChangingPoint(true);
-  setFeedback(null);
-
-  try {
-    await controlPointRotationService.join(
-      exam.exam_id,
-      targetPoint.id,
-    );
-
-    onPointChange?.(targetPoint);
+  const changeTab = (next: AccessTab) => {
+    if (next === tab) return;
     setTab(next);
     setShowSuggestions(false);
     resetResult();
-  } catch (error) {
-    setFeedback({
-      tone: 'error',
-      text: errorText(error, 'No se pudo cambiar el punto de control.'),
-    });
-  } finally {
-    setIsChangingPoint(false);
-  }
-};
+  };
 
   /** Ejecuta la consulta de la pestaña activa para un identificador. */
   const runSearch = async (
@@ -283,16 +394,16 @@ const activePoint = points?.find(
   };
 
   const handleSelectSuggestion = (student: EnrolledStudent) => {
-    setQuery(student.ci);
+    setQuery(student.studentKey);
     setShowSuggestions(false);
-    void runSearch(student.ci);
+    void runSearch(student.studentKey);
   };
 
   /** Identificador confiable del estudiante en pantalla (SIS devuelto por la API). */
   const activeIdentifier =
-  outcome && outcome.kind !== 'MESSAGE' && outcome.payload.student
-    ? outcome.payload.student.ci
-    : query;
+    outcome && outcome.kind !== 'MESSAGE' && outcome.payload.student
+      ? outcome.payload.student.codigo_sis
+      : query;
 
   const registerObservation = async () => {
     if (!note.trim()) return;
@@ -575,8 +686,10 @@ const activePoint = points?.find(
         <button
           type="button"
           className="cg-icon-button"
-          onClick={onBack}
-          aria-label="Volver al panel"
+          onClick={handleLeave}
+          disabled={isLeaving}
+          aria-label="Salir del punto de control"
+          title="Salir del punto de control"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 12H4M10 6l-6 6 6 6" />
@@ -588,6 +701,22 @@ const activePoint = points?.find(
         <span className={`ec-live is-${examStatus.toLowerCase()}`}>
           {EXAM_STATUS_LABEL[examStatus]}
         </span>
+
+        {remainingSeconds !== null && (
+          <span
+            className={`ec-countdown${
+              timerData &&
+              remainingSeconds > 0 &&
+              remainingSeconds <= timerData.warning_threshold_seconds
+                ? ' is-warning'
+                : ''
+            }`}
+            aria-label="Tiempo restante del examen"
+            aria-live="polite"
+          >
+            {formatCountdown(remainingSeconds)}
+          </span>
+        )}
       </header>
 
       <section className="ec-exam-info">
@@ -607,43 +736,27 @@ const activePoint = points?.find(
           {room.room_name}
         </p>
       </section>
-   {activePoint && onPointChange && (
-  <ControlPointRotation
-    key={activePoint.id}
-    examId={exam.exam_id}
-    point={activePoint}
-    disabled={isBusy || isConfirmingExpulsion}
-    onPointChange={onPointChange}
-  />
-)}
-{rotationFeedback && (
-  <p className="cg-feedback" role="status">
-    {rotationFeedback}
-  </p>
-)}
-      <div className="ec-tabs" role="tablist" aria-label="Tipo de control">
-  <button
-    type="button"
-    role="tab"
-    disabled={isChangingPoint}
-    aria-selected={tab === 'ENTRY'}
-    className={tab === 'ENTRY' ? 'is-active' : ''}
-    onClick={() => changeTab('ENTRY')}
-  >
-    Ingreso
-  </button>
 
-  <button
-    type="button"
-    role="tab"
-    disabled={isChangingPoint}
-    aria-selected={tab === 'DURING'}
-    className={tab === 'DURING' ? 'is-active' : ''}
-    onClick={() => changeTab('DURING')}
-  >
-    Durante el examen
-  </button>
-</div>
+      <div className="ec-tabs" role="tablist" aria-label="Tipo de control">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'ENTRY'}
+          className={tab === 'ENTRY' ? 'is-active' : ''}
+          onClick={() => changeTab('ENTRY')}
+        >
+          Ingreso
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'DURING'}
+          className={tab === 'DURING' ? 'is-active' : ''}
+          onClick={() => changeTab('DURING')}
+        >
+          Durante el examen
+        </button>
+      </div>
 
       <form className="ec-search-box" onSubmit={handleSubmit}>
         <label className="ec-search">
@@ -652,7 +765,7 @@ const activePoint = points?.find(
             <path d="m16 16 5 5" />
           </svg>
 
-         <input
+          <input
             type="search"
             inputMode="search"
             value={query}
@@ -682,6 +795,7 @@ const activePoint = points?.find(
                   onClick={() => handleSelectSuggestion(student)}
                 >
                   <span>{student.fullName}</span>
+                  <span>{student.studentKey}</span>
                   <span>{student.ci}</span>
                 </button>
               </li>
@@ -708,6 +822,56 @@ const activePoint = points?.find(
           {feedback.text}
         </p>
       )}
+
+      {timerError && (
+        <p className="ec-feedback is-error" role="alert">
+          {timerError}
+        </p>
+      )}
+
+      <ConfirmModal
+        isOpen={isExtensionPromptOpen}
+        title="Extender examen"
+        message={
+          <div className="ec-extension-message">
+            <p>
+              El examen termina en{' '}
+              <strong>
+                {remainingSeconds === null
+                  ? '-'
+                  : formatCountdown(remainingSeconds)}
+              </strong>
+              .
+            </p>
+            <p>¿Cuánto tiempo adicional deseas otorgar?</p>
+            <div className="ec-extension-options" role="group" aria-label="Minutos de extensión">
+              {EXTENSION_OPTIONS.map((minutes) => (
+                <button
+                  type="button"
+                  key={minutes}
+                  className={
+                    selectedExtensionMinutes === minutes ? 'is-selected' : ''
+                  }
+                  onClick={() => setSelectedExtensionMinutes(minutes)}
+                  disabled={isExtending}
+                >
+                  {minutes} min
+                </button>
+              ))}
+            </div>
+            {extensionError && (
+              <p className="ec-feedback is-error" role="alert">
+                {extensionError}
+              </p>
+            )}
+          </div>
+        }
+        confirmLabel={`Extender ${selectedExtensionMinutes} min`}
+        cancelLabel="No extender"
+        isLoading={isExtending}
+        onConfirm={() => void extendExam()}
+        onCancel={() => setIsExtensionPromptOpen(false)}
+      />
 
       <ConfirmModal
         isOpen={isConfirmingExpulsion}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { JoinSharedExamDrawer } from '../components/JoinSharedExamDrawer';
 import { sharedExamService } from '../services/sharedExamService';
 import { formatExamType, formatTime } from '../utils/examFormat';
+import { getExamStatus } from '../utils/examStatus';
 import type { SharedExamItem } from '../types/sharedExam';
 
 interface SharedExamsViewProps {
@@ -154,6 +155,13 @@ export function SharedExamsView({
           {sharedExams.map((item) => {
             const exam = item.exam;
             if (!exam) return null;
+            const isFinished = exam.date
+              ? getExamStatus({
+                  date: exam.date,
+                  start_time: exam.start_time || '00:00:00',
+                  end_time: exam.end_time || '23:59:59',
+                }) === 'FINALIZADO'
+              : false;
 
             return (
               <article
@@ -202,6 +210,20 @@ export function SharedExamsView({
                             ? '⏳ Invitación Pendiente'
                             : '⏳ Esperando Respuesta'}
                       </span>
+                      {isFinished && (
+                        <span
+                          style={{
+                            background: '#f1f5f9',
+                            color: '#475569',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            padding: '2px 8px',
+                            borderRadius: '12px',
+                          }}
+                        >
+                          🔒 Finalizado
+                        </span>
+                      )}
                     </div>
 
                     <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a', margin: '2px 0 4px' }}>
@@ -246,7 +268,14 @@ export function SharedExamsView({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: '0.76rem', color: '#64748b' }}>Aulas consolidadas:</span>
                     <span style={{ color: '#334155', fontSize: '0.82rem', fontWeight: 600 }}>
-                      {exam.host_rooms.map((r) => r.room_name).join(', ')}
+                      {(() => {
+                        const list =
+                          exam.all_rooms && exam.all_rooms.length > 0
+                            ? exam.all_rooms
+                            : [...(exam.host_rooms || []), ...(item.extra_rooms || [])];
+                        const names = Array.from(new Set(list.map((r) => r.room_name).filter(Boolean)));
+                        return names.length > 0 ? names.join(', ') : 'Sin aulas asignadas';
+                      })()}
                     </span>
                   </div>
                 </div>
@@ -279,7 +308,7 @@ export function SharedExamsView({
                         onClick={() => handleOpenEdit(item)}
                         style={{
                           width: '100%',
-                          background: '#475569',
+                          background: isFinished ? '#64748b' : '#475569',
                           color: '#ffffff',
                           border: 'none',
                           borderRadius: '8px',
@@ -294,32 +323,54 @@ export function SharedExamsView({
                           transition: 'background-color 0.2s ease',
                         }}
                       >
-                        Ver asignación del examen
+                        {isFinished ? 'Ver asignación (Finalizado)' : 'Ver asignación del examen'}
                       </button>
                     </>
                   ) : item.is_co_teacher ? (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(item)}
-                      style={{
-                        width: '100%',
-                        background: '#2d6a4f',
-                        color: '#ffffff',
-                        border: 'none',
-                        borderRadius: '8px',
-                        padding: '10px 14px',
-                        fontSize: '0.88rem',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)',
-                        transition: 'background-color 0.2s ease',
-                      }}
-                    >
-                      Aceptar y agregar estudiantes/aulas
-                    </button>
+                    isFinished ? (
+                      <div
+                        style={{
+                          width: '100%',
+                          background: '#fef2f2',
+                          color: '#991b1b',
+                          border: '1px solid #fecaca',
+                          borderRadius: '8px',
+                          padding: '10px 14px',
+                          fontSize: '0.86rem',
+                          fontWeight: 500,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <span>⚠️</span>
+                        <span>Invitación caducada (El examen ya finalizó)</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(item)}
+                        style={{
+                          width: '100%',
+                          background: '#2d6a4f',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '8px',
+                          padding: '10px 14px',
+                          fontSize: '0.88rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)',
+                          transition: 'background-color 0.2s ease',
+                        }}
+                      >
+                        Aceptar y agregar estudiantes/aulas
+                      </button>
+                    )
                   ) : (
                     <div
                       style={{

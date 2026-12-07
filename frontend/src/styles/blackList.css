@@ -189,7 +189,7 @@
 .bl-list-header,
 .bl-list-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(74px, 0.8fr) 68px;
+  grid-template-columns: minmax(0, 1.45fr) minmax(70px, 0.75fr) minmax(88px, 0.9fr);
   align-items: center;
   gap: 8px;
 }
@@ -524,7 +524,7 @@
 
   .bl-list-header,
   .bl-list-row {
-    grid-template-columns: minmax(0, 1.45fr) minmax(64px, 0.75fr) 62px;
+    grid-template-columns: minmax(0, 1.35fr) minmax(62px, 0.7fr) minmax(80px, 0.85fr);
     gap: 5px;
   }
 }

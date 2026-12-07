@@ -360,6 +360,13 @@ class SharedExamController extends Controller
                 return response()->json(['success' => false, 'message' => 'El examen no está activo o no existe.'], 422);
             }
 
+            if ($this->isExamFinished($exam)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No se puede modificar la asignación de un examen que ya ha finalizado.',
+                ], 422);
+            }
+
             $validated = $request->validate([
                 'course_group_id' => 'nullable|integer',
                 'course_group_ids' => 'nullable|array',
@@ -559,7 +566,16 @@ class SharedExamController extends Controller
                     }
 
                     $savedExtraRoomIds[] = $roomId;
-                    $auxiliarId = !empty($extra['auxiliar_id']) ? (int) $extra['auxiliar_id'] : null;
+                    $previousAuxiliarId = DB::table('examen_aula')
+                        ->where('examen_id', $exam->id)
+                        ->where('aula_id', $roomId)
+                        ->value('auxiliar_id');
+
+                    $hasAssistantInput = array_key_exists('auxiliar_id', $extra);
+
+                    $auxiliarId = $hasAssistantInput
+                        ? (!empty($extra['auxiliar_id']) ? (int) $extra['auxiliar_id'] : null)
+                        : ($previousAuxiliarId !== null ? (int) $previousAuxiliarId : null);
 
                     DB::table('examen_aula')->updateOrInsert(
                         ['examen_id' => $exam->id, 'aula_id' => $roomId],
@@ -569,6 +585,28 @@ class SharedExamController extends Controller
                             'updated_at' => now(),
                         ]
                     );
+
+                   if ($hasAssistantInput && $auxiliarId === null) {
+                        DB::table('examen_aula_auxiliar')
+                            ->where('examen_id', $exam->id)
+                            ->where('aula_id', $roomId)
+                            ->delete();
+                    } elseif ($hasAssistantInput && $previousAuxiliarId !== null &&
+                        (int) $previousAuxiliarId !== $auxiliarId) {
+                        DB::table('examen_aula_auxiliar')
+                            ->where('examen_id', $exam->id)
+                            ->where('aula_id', $roomId)
+                            ->where('auxiliar_id', $previousAuxiliarId)
+                            ->delete();
+                    }
+
+                    if ($auxiliarId !== null) {
+                        DB::table('examen_aula_auxiliar')->insertOrIgnore([
+                            'examen_id' => $exam->id,
+                            'aula_id' => $roomId,
+                            'auxiliar_id' => $auxiliarId,
+                        ]);
+                    }
 
                     $allAllocations[$roomId] = ($allAllocations[$roomId] ?? 0) + $assignedCap;
                 }
@@ -669,5 +707,23 @@ class SharedExamController extends Controller
     public function accept(int $invitationId, Request $request): JsonResponse
     {
         return $this->updateAllocation($invitationId, $request);
+    }
+
+    private function isExamFinished(Exam $exam): bool
+    {
+        if (!$exam->fecha || !$exam->hora_fin) {
+            return false;
+        }
+
+        $dateStr = $exam->fecha instanceof \DateTimeInterface
+            ? $exam->fecha->format('Y-m-d')
+            : (string) $exam->fecha;
+
+        $end = \Carbon\CarbonImmutable::parse(
+            $dateStr . ' ' . $exam->hora_fin,
+            'America/La_Paz'
+        );
+
+        return $end->lessThan(\Carbon\CarbonImmutable::now('America/La_Paz'));
     }
 }

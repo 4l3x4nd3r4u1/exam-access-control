@@ -3,7 +3,6 @@ import { useState } from 'react';
 import assignedCoursesIcon from './assets/icono_materia-2.svg';
 import scheduleExamIcon from './assets/programar_examen.svg';
 import scheduledExamsIcon from './assets/documento_examen.svg';
-import controlPointsIcon from './assets/puntos_control.svg';
 import enrolledStudentsIcon from './assets/estudiantes_inscritos.svg';
 import studentEligibilityIcon from './assets/estado_habilitacion.svg';
 import checkpointIcon from './assets/punto_control.svg';
@@ -23,7 +22,7 @@ import { StudentEligibilityDrawer } from './components/StudentEligibilityDrawer'
 import { ExamSearchDrawer } from './components/ExamSearchDrawer';
 
 import { authService, hasFunction, hasRole } from './services/authService';
-import { BlackListView } from './views/BlackListView';
+import { examAccessService } from './services/examAccessService';
 
 import { FUNCTION_CODES } from './types/auth';
 import type { UserSession } from './types/auth';
@@ -42,23 +41,20 @@ import { LoginView } from './views/LoginView';
 import { ProcessedRosterDetailView } from './views/ProcessedRosterDetailView';
 import { ProcessedRostersView } from './views/ProcessedRostersView';
 import { ScheduledExamsView } from './views/ScheduledExamsView';
-import { ControlPointsView } from './views/ControlPointsView';
-import { ControlPointIngressView } from './views/ControlPointIngressView';
-import type { ControlPointSelection } from './types/controlPoint';
 import './App.css';
-import './AppDashboard.css';
 import { AcademicUserDrawer } from './components/NewAcademicUserDrawer';
+import { SharedExamsView } from './views/SharedExamsView';
+import { InviteTeacherDrawer } from './components/InviteTeacherDrawer';
+import inviteTeacherIcon from './assets/invitar_docente.svg';
+import sharedExamsIcon from './assets/documento_examen.svg';
+import { BlackListView } from './views/BlackListView';
 import blackListIcon from './assets/lista_negra.svg';
 import { ExamReportsView } from './views/ExamReportsView';
 import examReportsIcon from './assets/icono-reporte-incidente.svg';
-import inviteTeacherIcon from './assets/invitar_docente.svg';
 import { ExamReportsSearchDrawer } from './components/ExamReportsSearchDrawer';
-import { InviteTeacherDrawer } from './components/InviteTeacherDrawer';
 import type { ControlPointExam } from './types/controlPoint';
-import type { ControlPoint } from './types/controlPointRotation';
-import { SharedExamsView } from './views/SharedExamsView';
-import sharedExamsIcon from './assets/documento_examen.svg';
 import { DetailedExamReportView } from './views/DetailedExamReportView';
+
 
 type ApplicationScreen =
   | 'DASHBOARD'
@@ -70,24 +66,8 @@ type ApplicationScreen =
   | 'ENROLLED_STUDENTS'
   | 'EXAM_ACCESS_CONTROL'
   | 'EXAM_REPORTS'
-  | 'CONTROL_POINTS'
-  | 'CONTROL_POINT_INGRESS'
-  | 'SHARED_EXAMS'
-  | 'DETAILED_EXAM_REPORTS'; 
-
-type DashboardSection =
-  | 'ACADEMIC'
-  | 'EXAMS'
-  | 'CONTROL'
-  | 'USERS';
-
-/** Secciones del panel, en el orden del mockup. */
-const DASHBOARD_SECTIONS: { id: DashboardSection; title: string }[] = [
-  { id: 'ACADEMIC', title: 'Gestión Académica' },
-  { id: 'EXAMS', title: 'Gestión de Exámenes' },
-  { id: 'CONTROL', title: 'Control y seguimiento' },
-  { id: 'USERS', title: 'Administración de Usuarios' },
-];
+  | 'DETAILED_EXAM_REPORTS'
+  | 'SHARED_EXAMS'; 
 
 /** Drawer de búsqueda de materia abierto desde el panel. */
 type CourseSearchTarget = 'SCHEDULED_EXAMS' | 'ENROLLED_STUDENTS' | 'SCHEDULE_EXAM';
@@ -96,22 +76,12 @@ export default function App() {
   const [courseFunctionMode, setCourseFunctionMode] =
     useState<CourseFunctionMode>('VIEW');
 
-  // Acordeón del panel: una sola sección abierta a la vez.
-  const [expandedSection, setExpandedSection] =
-    useState<DashboardSection | null>('ACADEMIC');
-
   const [session, setSession] = useState<UserSession | null>(
     () => authService.getStoredSession(),
   );
 
   const [screen, setScreen] =
     useState<ApplicationScreen>('DASHBOARD');
-
-   const [isExamReportsDrawerOpen, setIsExamReportsDrawerOpen] =
-     useState(false);
-
-   const [selectedReportExam, setSelectedReportExam] =
-     useState<ControlPointExam | null>(null);
 
   const [isImportDrawerOpen, setIsImportDrawerOpen] =
     useState(false);
@@ -134,16 +104,21 @@ export default function App() {
   const [isInviteTeacherDrawerOpen, setIsInviteTeacherDrawerOpen] =
     useState(false);
 
+  const [isExamReportsDrawerOpen, setIsExamReportsDrawerOpen] =
+    useState(false);
+
+  const [selectedReportExam, setSelectedReportExam] =
+    useState<ControlPointExam | null>(null);
+
+  const [isBlackListOpen, setIsBlackListOpen] =
+    useState(false);
+
   // Examen y aula (punto de control) elegidos para el control de acceso.
-  const [accessControlTarget, setAccessControlTarget] = useState<{  exam: ControlExam;room: ControlExamRoom;points?: ControlPoint[];point: ControlPoint;} | null>(null);
-  
- const [rotationFeedback, setRotationFeedback] =
-  useState<string | null>(null);
+  const [accessControlTarget, setAccessControlTarget] =
+    useState<{ exam: ControlExam; room: ControlExamRoom } | null>(null);
 
   const [selectedRoster, setSelectedRoster] =
     useState<ProcessedRoster | null>(null);
-
-  const [selectedControlPoint, setSelectedControlPoint] = useState<ControlPointSelection | null>(null);
 
   const [courseSearchTarget, setCourseSearchTarget] =
     useState<CourseSearchTarget | null>(null);
@@ -159,28 +134,29 @@ export default function App() {
     useState<CourseGroup | null>(null);
 
   const handleLogout = () => {
-  authService.clearSession();
+    authService.clearSession();
+    
+    setSession(null);
+    setScreen('DASHBOARD');
+    setSelectedRoster(null);
+    setSelectedCourseGroup(null);
+    setCourseSearchTarget(null);
+    setCourseForScheduleExam(null);
+    setAccessControlTarget(null);
+    setIsExamSearchDrawerOpen(false);
+    setIsInviteTeacherDrawerOpen(false);
+    setIsExamReportsDrawerOpen(false);
+    setSelectedReportExam(null);
+    setIsBlackListOpen(false);
 
-  setSession(null);
-  setScreen('DASHBOARD');
+    setIsImportDrawerOpen(false);
+    setIsAssignedCoursesDrawerOpen(false);
+    setIsEditRolesDrawerOpen(false);
+    setIsEditPersonalDataDrawerOpen(false);
+    setIsAcademicUserDrawerOpen(false);
 
-  setSelectedRoster(null);
-  setSelectedControlPoint(null);
-  setSelectedCourseGroup(null);
-  setCourseSearchTarget(null);
-  setCourseForScheduleExam(null);
-  setAccessControlTarget(null);
-  setIsExamSearchDrawerOpen(false);
-  setIsInviteTeacherDrawerOpen(false);
-
-  setIsImportDrawerOpen(false);
-  setIsAssignedCoursesDrawerOpen(false);
-  setIsEditRolesDrawerOpen(false);
-  setIsEditPersonalDataDrawerOpen(false);
-  setIsAcademicUserDrawerOpen(false);
-
-  setCourseFunctionMode('VIEW');
-};
+    setCourseFunctionMode('VIEW');
+  };
 
   if (!session) {
     return <LoginView onLoginSuccess={setSession} />;
@@ -194,15 +170,6 @@ export default function App() {
     />
   );
 }
-
-  if (screen === 'BLACKLIST') {
-    return (
-      <BlackListView
-        onBack={() => setScreen('DASHBOARD')}
-        onLogout={handleLogout}
-      />
-    );
-  }
 
   if (screen === 'PROCESSED_ROSTERS') {
     return (
@@ -226,34 +193,45 @@ export default function App() {
       />
     );
   }
-   if (screen === 'EXAM_REPORTS') {
-  if (!selectedReportExam) {
-  return (
-    <main className="app-shell">
-      <p>No se ha seleccionado ningún examen.</p>
-      <button type="button" onClick={() => setScreen('DASHBOARD')}>
-        Volver al panel
-      </button>
-    </main>
-  );
-}
 
-  return (
-    <ExamReportsView
-      exam={selectedReportExam}
-      onBack={() => {
-        setSelectedReportExam(null);
-        setScreen('DASHBOARD');
-        setIsExamReportsDrawerOpen(true);
-      }}
-      onLogout={handleLogout}
-    />
-  );
-}
   if (screen === 'SCHEDULED_EXAMS' && selectedCourseGroup) {
     return (
       <ScheduledExamsView
         courseGroup={selectedCourseGroup}
+        onBack={() => setScreen('DASHBOARD')}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (screen === 'EXAM_REPORTS') {
+    if (!selectedReportExam) {
+      return (
+        <main className="app-shell">
+          <p>No se ha seleccionado ningún examen.</p>
+          <button type="button" onClick={() => setScreen('DASHBOARD')}>
+            Volver al panel
+          </button>
+        </main>
+      );
+    }
+
+    return (
+      <ExamReportsView
+        exam={selectedReportExam}
+        onBack={() => {
+          setSelectedReportExam(null);
+          setScreen('DASHBOARD');
+          setIsExamReportsDrawerOpen(true);
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (screen === 'DETAILED_EXAM_REPORTS') {
+    return (
+      <DetailedExamReportView
         onBack={() => setScreen('DASHBOARD')}
         onLogout={handleLogout}
       />
@@ -269,69 +247,22 @@ export default function App() {
       />
     );
   }
- 
+
   if (screen === 'EXAM_ACCESS_CONTROL' && accessControlTarget) {
-  return (
-    <ExamAccessControlView
-  key={`${accessControlTarget.exam.exam_id}-${accessControlTarget.point.id}`}
-  exam={accessControlTarget.exam}
-  room={accessControlTarget.room}
-  points={accessControlTarget.points}
-  point={accessControlTarget.point}
-  rotationFeedback={rotationFeedback}
-onPointChange={(point) => {
-  const room = accessControlTarget.exam.rooms.find(
-    (item) => Number(item.room_id) === point.room_id,
-  );
-
-  if (!room || point.id === accessControlTarget.point.id) {
-    return;
-  }
-
-  setRotationFeedback(
-    `Intercambio realizado exitosamente. Tu nuevo punto de control es ${room.room_name}.`,
-  );
-
-  setAccessControlTarget({
-  exam: accessControlTarget.exam,
-  room,
-  points: (accessControlTarget.points ?? []).map((item) =>
-    item.control_type === point.control_type ? point : item,
-  ),
-  point,
-});
-}}
-      onBack={() => {
-        setRotationFeedback(null);
-        setAccessControlTarget(null);
-        setScreen('DASHBOARD');
-      }}
-    />
-  );
-}
-
-  if (screen === 'CONTROL_POINTS') {
     return (
-      <ControlPointsView
-        userId={session.user_id}
-        onBack={() => setScreen('DASHBOARD')}
-        onSelect={(selection) => {
-          setSelectedControlPoint(selection);
-          setScreen('CONTROL_POINT_INGRESS');
-        }}
-      />
-    );
-  }
-
-  if (screen === 'CONTROL_POINT_INGRESS' && selectedControlPoint) {
-    return (
-      <ControlPointIngressView
-        key={`${selectedControlPoint.exam.exam_id}-${selectedControlPoint.room.room_id}-${session.user_id}`}
-        selection={selectedControlPoint}
-        userId={session.user_id}
+      <ExamAccessControlView
+        exam={accessControlTarget.exam}
+        room={accessControlTarget.room}
         onBack={() => {
-          setSelectedControlPoint(null);
-          setScreen('CONTROL_POINTS');
+          const target = accessControlTarget;
+          void examAccessService
+            .releaseControlPoint(target.exam.exam_id, target.room.room_id)
+            .catch(() => undefined)
+            .finally(() => {
+              setAccessControlTarget(null);
+              setScreen('DASHBOARD');
+              setIsExamSearchDrawerOpen(false);
+            });
         }}
       />
     );
@@ -347,9 +278,9 @@ onPointChange={(point) => {
     );
   }
 
-  if (screen === 'DETAILED_EXAM_REPORTS') {
+  if (screen === 'BLACKLIST') {
     return (
-      <DetailedExamReportView
+      <BlackListView
         onBack={() => setScreen('DASHBOARD')}
         onLogout={handleLogout}
       />
@@ -360,8 +291,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.VIEW_ASSIGNED_COURSES,
       label: 'Visualizar materias',
-      section: 'ACADEMIC' as DashboardSection,
-      order: 1,
       icon: assignedCoursesIcon,
       iconClass: 'app-courses-icon',
       open: () => {
@@ -376,8 +305,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.SCHEDULE_EXAM,
       label: 'Programar Examen',
-      section: 'EXAMS' as DashboardSection,
-      order: 1,
       icon: scheduleExamIcon,
       iconClass: 'admin-schedule-exam-icon',
       open: () => setCourseSearchTarget('SCHEDULE_EXAM'),
@@ -389,8 +316,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.LIST_COURSE_EXAMS,
       label: 'Exámenes programados',
-      section: 'EXAMS' as DashboardSection,
-      order: 2,
       icon: scheduledExamsIcon,
       iconClass: 'admin-exams-icon',
       open: () => setCourseSearchTarget('SCHEDULED_EXAMS'),
@@ -400,23 +325,8 @@ onPointChange={(point) => {
       ),
     },
     {
-      functionCode: FUNCTION_CODES.SCHEDULE_EXAM,
-      label: 'Exámenes compartidos',
-      section: 'EXAMS' as DashboardSection,
-      order: 3,
-      icon: sharedExamsIcon,
-      iconClass: 'admin-exams-icon',
-      open: () => setScreen('SHARED_EXAMS'),
-      visible: hasFunction(
-        session,
-        FUNCTION_CODES.SCHEDULE_EXAM,
-      ),
-    },
-    {
       functionCode: FUNCTION_CODES.LIST_COURSE_STUDENTS,
       label: 'Estudiantes inscritos en una materia',
-      section: 'CONTROL' as DashboardSection,
-      order: 3,
       icon: enrolledStudentsIcon,
       iconClass: 'admin-enrolled-icon',
       open: () => setCourseSearchTarget('ENROLLED_STUDENTS'),
@@ -428,8 +338,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY,
       label: 'Estado de Habilitación',
-      section: 'CONTROL' as DashboardSection,
-      order: 1,
       icon: studentEligibilityIcon,
       iconClass: 'admin-eligibility-icon',
       open: () => setIsStudentEligibilityDrawerOpen(true),
@@ -441,33 +349,16 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY,
       label: 'Registro de infractores',
-      section: 'CONTROL' as DashboardSection,
-      order: 4,
       icon: blackListIcon,
       iconClass: 'admin-eligibility-icon',
-      open: () => setScreen('BLACKLIST'),
+      open: () => setIsBlackListOpen(true),
       visible:
         hasFunction(session, FUNCTION_CODES.MANAGE_STUDENT_ELIGIBILITY) ||
         hasRole(session, 'ADMIN'),
     },
-        {
-      functionCode: FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
-      label: 'Reportes de exámenes',
-      section: 'EXAMS' as DashboardSection,
-      order: 4,
-      icon: examReportsIcon,
-      iconClass: 'admin-exams-icon',
-      open: () => setIsExamReportsDrawerOpen(true),
-      visible: hasFunction(
-        session,
-        FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
-      ),
-    },
     {
       functionCode: FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
       label: 'Puntos de control',
-      section: 'CONTROL' as DashboardSection,
-      order: 2,
       icon: checkpointIcon,
       iconClass: 'admin-checkpoint-icon',
       open: () => setIsExamSearchDrawerOpen(true),
@@ -478,10 +369,8 @@ onPointChange={(point) => {
     },
     {
       functionCode: FUNCTION_CODES.MANAGE_EXAM_CHECKPOINTS,
-      label: 'Generar reporte de una materia',
-      section: 'CONTROL' as DashboardSection,
-      order: 5,
-      icon: scheduledExamsIcon,
+      label: 'Generar reportes',
+      icon: examReportsIcon,
       iconClass: 'admin-exams-icon',
       open: () => setScreen('DETAILED_EXAM_REPORTS'),
       visible:
@@ -491,23 +380,8 @@ onPointChange={(point) => {
         hasRole(session, 'DOCENTE'),
     },
     {
-      functionCode: FUNCTION_CODES.INVITE_EXAM_TEACHER,
-      label: 'Invitar Docente a Examen',
-      section: 'EXAMS' as DashboardSection,
-      order: 5,
-      icon: inviteTeacherIcon,
-      iconClass: 'admin-invite-teacher-icon',
-      open: () => setIsInviteTeacherDrawerOpen(true),
-      visible:
-        hasFunction(session, FUNCTION_CODES.INVITE_EXAM_TEACHER) ||
-        hasFunction(session, FUNCTION_CODES.SCHEDULE_EXAM) ||
-        hasRole(session, 'DOCENTE'),
-    },
-    {
       functionCode: FUNCTION_CODES.IMPORT_ROSTER,
       label: 'Importar padrón',
-      section: 'ACADEMIC' as DashboardSection,
-      order: 2,
       icon: importRosterIcon,
       iconClass: 'admin-import-icon',
       open: () => setIsImportDrawerOpen(true),
@@ -519,8 +393,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.LIST_PROCESSED_ROSTERS,
       label: 'Planillas importadas',
-      section: 'EXAMS' as DashboardSection,
-      order: 3,
       icon: processedRostersIcon,
       iconClass: 'admin-rosters-icon',
       open: () => setScreen('PROCESSED_ROSTERS'),
@@ -532,8 +404,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.LIST_ACADEMIC_STAFF,
       label: 'Personal académico',
-      section: 'USERS' as DashboardSection,
-      order: 1,
       icon: academicStaffIcon,
       iconClass: 'admin-staff-icon',
       open: () => setScreen('ACADEMIC_STAFF'),
@@ -545,8 +415,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.REGISTER_ACADEMIC_STAFF,
       label: 'Registrar personal académico',
-      section: 'USERS' as DashboardSection,
-      order: 2,
       icon: registerAcademicStaffIcon,
       iconClass: 'admin-register-staff-icon',
       open: () => setIsAcademicUserDrawerOpen(true),
@@ -558,8 +426,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.EDIT_ROLES,
       label: 'Editar roles',
-      section: 'USERS' as DashboardSection,
-      order: 3,
       icon: editRolesIcon,
       iconClass: 'admin-roles-icon',
       open: () => setIsEditRolesDrawerOpen(true),
@@ -571,8 +437,6 @@ onPointChange={(point) => {
     {
       functionCode: FUNCTION_CODES.EDIT_PERSONAL_DATA,
       label: 'Editar datos Personales',
-      section: 'USERS' as DashboardSection,
-      order: 4,
       icon: editPersonalDataIcon,
       iconClass: 'admin-personal-data-icon',
       open: () => setIsEditPersonalDataDrawerOpen(true),
@@ -582,16 +446,20 @@ onPointChange={(point) => {
       ),
     },
     {
-      // Navigation entry: GET /exams is available to authenticated users.
-      // Room access is determined by the backend's can_interact assignment.
-      functionCode: 'control-points',
-      label: 'Puntos de control',
-      section: 'CONTROL' as DashboardSection,
-      order: 5,
-      icon: controlPointsIcon,
+      functionCode: 'shared-exams',
+      label: 'Exámenes Compartidos',
+      icon: sharedExamsIcon,
       iconClass: 'admin-exams-icon',
-      open: () => setScreen('CONTROL_POINTS'),
-      visible: false,
+      open: () => setScreen('SHARED_EXAMS'),
+      visible: hasFunction(session, FUNCTION_CODES.SCHEDULE_EXAM) || hasRole(session, 'DOCENTE'),
+    },
+    {
+      functionCode: 'invite-exam-teacher',
+      label: 'Invitar Docente a Examen',
+      icon: inviteTeacherIcon,
+      iconClass: 'admin-invite-teacher-icon',
+      open: () => setIsInviteTeacherDrawerOpen(true),
+      visible: hasFunction(session, FUNCTION_CODES.SCHEDULE_EXAM) || hasRole(session, 'DOCENTE'),
     },
   ].filter((item) => item.visible);
 
@@ -610,97 +478,41 @@ onPointChange={(point) => {
           aria-label="Cerrar sesión"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <circle cx="12" cy="9.5" r="3" />
-            <path d="M6.2 18.6c1-2.6 3.1-3.9 5.8-3.9s4.8 1.3 5.8 3.9" />
+            <circle cx="12" cy="8" r="4.25" />
+            <path d="M4.5 21c.85-4 3.3-6 7.5-6s6.65 2 7.5 6" />
           </svg>
         </button>
       </header>
 
       {menuItems.length > 0 ? (
-        <div className="dashboard-sections">
-          {DASHBOARD_SECTIONS.map((section) => {
-            const items = menuItems
-              .filter((item) => item.section === section.id)
-              .sort((a, b) => a.order - b.order);
-
-            if (items.length === 0) return null;
-
-            return (
-              <section
-                className={`dashboard-section ${
-                  expandedSection === section.id ? 'is-expanded' : 'is-collapsed'
-                }`}
-                key={section.id}
-                aria-labelledby={`dashboard-section-${section.id}`}
-              >
-                <h2 className="dashboard-section-title">
-                  <button
-                    type="button"
-                    className="dashboard-section-toggle"
-                    id={`dashboard-section-${section.id}`}
-                    aria-expanded={expandedSection === section.id}
-                    aria-controls={`dashboard-section-content-${section.id}`}
-                    onClick={() =>
-                      setExpandedSection((current) =>
-                        current === section.id ? null : section.id,
-                      )
-                    }
-                  >
-                    <span>{section.title}</span>
-                    <svg
-                      className="dashboard-section-chevron"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
-                </h2>
-
-                <div
-                  className={`dashboard-section-content ${
-                    expandedSection === section.id ? 'is-open' : ''
-                  }`}
-                  id={`dashboard-section-content-${section.id}`}
-                  aria-hidden={expandedSection !== section.id}
-                  inert={expandedSection !== section.id}
-                >
-                  <div className="dashboard-section-content-inner">
-                    <nav
-                      className="admin-menu-grid dashboard-section-grid"
-                      aria-label={section.title}
-                    >
-                      {items.map((item) => (
-                        <button
-                          type="button"
-                          className="admin-menu-card"
-                          onClick={item.open}
-                          key={`${item.functionCode}-${item.label}`}
-                        >
-                          <div className="admin-menu-card-frame">
-                            <img
-                              src={item.icon}
-                              alt=""
-                              className={`admin-menu-icon ${item.iconClass}`}
-                            />
-                          </div>
-                          <span className="admin-menu-card-label">{item.label}</span>
-                        </button>
-                      ))}
-                    </nav>
-                  </div>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <nav
+          className="admin-menu-grid"
+          aria-label="Funciones disponibles"
+        >
+          {menuItems.map((item) => (
+            <button
+              type="button"
+              className="admin-menu-card"
+              onClick={item.open}
+              key={`${item.functionCode}-${item.label}`}
+            >
+              <div className="admin-menu-card-frame">
+                <img
+                  src={item.icon}
+                  alt=""
+                  className={`admin-menu-icon ${item.iconClass}`}
+                />
+              </div>
+              <span className="admin-menu-card-label">{item.label}</span>
+            </button>
+          ))}
+        </nav>
       ) : (
         <p className="app-dashboard-empty">
           Tu cuenta no tiene funciones disponibles.
         </p>
       )}
-
+      
       <CourseGroupSearchDrawer
         isOpen={courseSearchTarget !== null}
         onClose={() => setCourseSearchTarget(null)}
@@ -783,39 +595,26 @@ onPointChange={(point) => {
             onClose={() => setIsAcademicUserDrawerOpen(false)}
             onSaved={() => setIsAcademicUserDrawerOpen(false)}
             />
-      
-     <ExamSearchDrawer
-  isOpen={isExamSearchDrawerOpen}
-  currentUserId={session.user_id}
-  onClose={() => setIsExamSearchDrawerOpen(false)}
-  onSelect={(exam, room, points) => {
-    const initialPoint =
-      points.find((point) => point.is_current) ??
-      points.find((point) => point.control_type === 'ENTRY');
 
-    if (!initialPoint) return;
-
-    setAccessControlTarget({
-      exam,
-      room,
-      points,
-      point: initialPoint,
-    });
-
-    setIsExamSearchDrawerOpen(false);
-    setScreen('EXAM_ACCESS_CONTROL');
-  }}
-/>
+      <ExamSearchDrawer
+        isOpen={isExamSearchDrawerOpen}
+        onClose={() => setIsExamSearchDrawerOpen(false)}
+        onSelect={(exam, room) => {
+          setAccessControlTarget({ exam, room });
+          setIsExamSearchDrawerOpen(false);
+          setScreen('EXAM_ACCESS_CONTROL');
+        }}
+      />
 
       <ExamReportsSearchDrawer
-       isOpen={isExamReportsDrawerOpen}
-       onClose={() => setIsExamReportsDrawerOpen(false)}
-       onSelect={(exam) => {
-       setSelectedReportExam(exam);
-       setIsExamReportsDrawerOpen(false);
-       setScreen('EXAM_REPORTS');
-      }}
-     />
+        isOpen={isExamReportsDrawerOpen}
+        onClose={() => setIsExamReportsDrawerOpen(false)}
+        onSelect={(exam) => {
+          setSelectedReportExam(exam);
+          setIsExamReportsDrawerOpen(false);
+          setScreen('EXAM_REPORTS');
+        }}
+      />
 
       {isInviteTeacherDrawerOpen && (
         <InviteTeacherDrawer
@@ -826,11 +625,17 @@ onPointChange={(point) => {
       )}
 
       <StudentEligibilityDrawer
-  isOpen={isStudentEligibilityDrawerOpen}
-  session={session}
-  onClose={() => setIsStudentEligibilityDrawerOpen(false)}
-/>
+        isOpen={isStudentEligibilityDrawerOpen}
+        session={session}
+        onClose={() => setIsStudentEligibilityDrawerOpen(false)}
+      />
 
-</main>
+      {isBlackListOpen && (
+        <BlackListView
+          onBack={() => setIsBlackListOpen(false)}
+          onLogout={handleLogout}
+        />
+      )}
+    </main>
   );
 }

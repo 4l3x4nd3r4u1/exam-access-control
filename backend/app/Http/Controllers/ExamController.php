@@ -74,8 +74,8 @@ class ExamController extends Controller
             'message' => 'Exámenes obtenidos exitosamente.',
         ], 200);
     }
-    
-         /**
+
+    /**
      * Obtiene los exámenes activos asignados al usuario autenticado
      * para el módulo de reportes.
      */
@@ -101,51 +101,6 @@ class ExamController extends Controller
             'message' => 'Exámenes asignados obtenidos correctamente.',
         ], 200);
     }
-    
-     /**
-     * Extiende 15 minutos el horario de un examen.
-     */
-    public function extendTime(int $examId): JsonResponse
-    {
-        try {
-            $result = $this->storage->extendExamTime($examId);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'El tiempo del examen se amplió 15 minutos correctamente.',
-                'data' => $result,
-            ], 200);
-
-        } catch (\Illuminate\Auth\Access\AuthorizationException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 403);
-
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->validator->errors()->first(),
-            ], 422);
-
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'No se encontró el examen solicitado.',
-            ], 404);
-
-        } catch (\Throwable $e) {
-            Log::error('Error extending exam time', [
-                'exam_id' => $examId,
-                'error' => $e->getMessage(),
-            ]);
-
-            return response()->json([
-                'success' => false,
-                'message' => 'No se pudo ampliar el tiempo del examen.',
-            ], 500);
-        }
-    }
 
     /**
      * Endpoint to register a new exam.
@@ -158,6 +113,10 @@ class ExamController extends Controller
             'date' => 'required|date',
             'startTime' => 'required|string',
             'endTime' => 'nullable|string',
+            'courseGroupIds' => 'nullable|array',
+            'courseGroupIds.*' => 'integer',
+            'auxiliarIds' => 'nullable|array',
+            'auxiliarIds.*' => 'integer',
             'rooms' => 'required|array|min:1',
             'rooms.*.roomId' => 'nullable|integer|exists:aula,id',
             'rooms.*.customRoomName' => 'nullable|string|max:120',
@@ -236,6 +195,8 @@ class ExamController extends Controller
                 rule: $r['rule'],
             ), $request->input('studentRules', [])),
             endTime: $endTimeInput !== null && trim((string) $endTimeInput) !== '' ? trim((string) $endTimeInput) : null,
+            courseGroupIds: $request->input('courseGroupIds'),
+            auxiliarIds: $request->input('auxiliarIds'),
         );
 
         $result = $this->storage->registerExam($data, $request->user()?->id ?? (\PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth::setToken($request->bearerToken())->authenticate()?->id));

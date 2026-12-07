@@ -38,6 +38,11 @@ class Room extends Model
         return $this->hasMany(ExamStudent::class, 'aula_id');
     }
 
+    public function controlPointSessions(): HasMany
+    {
+        return $this->hasMany(ExamControlPointSession::class, 'aula_id');
+    }
+
     public function auditLogs(): HasMany
     {
         return $this->hasMany(AccessAuditLog::class, 'aula_id');

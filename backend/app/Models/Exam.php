@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Exam extends Model
 {
@@ -16,6 +17,7 @@ class Exam extends Model
 
     protected $fillable = [
         'materia_grupo_id',
+        'materia_grupo_ids',
         'tipo_examen_id',
         'fecha',
         'hora_inicio',
@@ -28,6 +30,7 @@ class Exam extends Model
         return [
             'fecha' => 'date',
             'activo' => 'boolean',
+            'materia_grupo_ids' => 'array',
         ];
     }
 
@@ -56,11 +59,6 @@ class Exam extends Model
         )->withPivot('cupo_asignado', 'auxiliar_id')->withTimestamps();
     }
 
-    public function controlPoints(): HasMany
-    {
-        return $this->hasMany(ControlPoint::class, 'exam_id');
-    }
-
     public function examRooms(): HasMany
     {
         return $this->hasMany(ExamRoom::class, 'examen_id');
@@ -69,6 +67,16 @@ class Exam extends Model
     public function examStudents(): HasMany
     {
         return $this->hasMany(ExamStudent::class, 'examen_id');
+    }
+
+    public function controlPointSessions(): HasMany
+    {
+        return $this->hasMany(ExamControlPointSession::class, 'examen_id');
+    }
+
+    public function extension(): HasOne
+    {
+        return $this->hasOne(ExamExtension::class, 'examen_id');
     }
 
     public function invitations(): HasMany

@@ -28,7 +28,7 @@ export const blackListService = {
       query.set('search', params.search);
     }
 
-    query.set('type', params.type ?? 'expulsions');
+    query.set('type', params.type ?? 'all');
 
     if (params.gestion) {
       query.set('gestion', params.gestion);
@@ -51,7 +51,7 @@ export const blackListService = {
 
   async getStudentDetail(
     userId: number,
-    type: 'all' | 'expulsions' = 'expulsions',
+    type: 'all' | 'expulsions' = 'all',
   ) {
     const response = await apiRequest<BlackListDetailResponse>(
       `/blacklist/${userId}?type=${encodeURIComponent(type)}`,

@@ -19,7 +19,8 @@ class AllExamSummary
         public readonly string $endTime,
         public readonly array $rooms,
         public readonly array $generalRules = [],
-        public readonly bool $canAssignResponsibles = false,
+        /** Whether the authenticated user can operate a control point in this exam. */
+        public readonly bool $canInteract = false,
     ) {}
 
     public function toArray(): array
@@ -33,12 +34,12 @@ class AllExamSummary
             'date' => $this->date,
             'start_time' => $this->startTime,
             'end_time' => $this->endTime,
+            'can_interact' => $this->canInteract,
             'rooms' => array_map(
                 fn(AllExamRoomSummary $room) => $room->toArray(),
                 $this->rooms
             ),
             'general_rules' => $this->generalRules,
-            'can_assign_responsibles' => $this->canAssignResponsibles,
         ];
     }
 }

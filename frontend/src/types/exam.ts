@@ -76,10 +76,12 @@ export interface ScheduleExamPayload {
   examTypeId: number;
   date: string;
   startTime: string;
-  endTime: string;
+  endTime?: string;
   rooms: ScheduleExamRoomPayload[];
   generalRules: string[];
   studentRules: ScheduleExamStudentRuleData[];
+  courseGroupIds?: number[];
+  auxiliarIds?: number[];
 }
 
 export interface StudentEnrollmentCheckResponse {

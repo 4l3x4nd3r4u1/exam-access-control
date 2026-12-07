@@ -28,6 +28,8 @@ use App\Models\CourseGroup;
 use App\Models\EmailDomain;
 use App\Models\EnrollmentStatus;
 use App\Models\Exam;
+use App\Models\ExamControlPointSession;
+use App\Models\ExamInvitation;
 use App\Models\ExamRoom;
 use App\Models\ExamStudent;
 use App\Models\ExamRule;
@@ -47,86 +49,21 @@ use App\DTOs\UserRolesData;
 use App\DTOs\ExamRegistrationData;
 use App\DTOs\OperationResult;
 use PhpOffice\PhpSpreadsheet\IOFactory;
-use App\Models\ControlPoint;
-use App\Services\ControlPointService;
+
 
 class CoreDataStorage
 {
     /**
-     * Authenticates a user by CI or email and password, returning an authenticated UserSession with JWT.
+     * Authenticates a user by email and password, returning an authenticated UserSession with JWT.
      *
-     * @param string $identifier User CI or email
+     * @param string $email User email
      * @param string $password Plaintext password
      * @return UserSession
      * @throws InvalidCredentialsException
      */
-     
-        private function canAccessControlPoint(
-        Exam $exam,
-        int $userId,
-        ?int $roomId,
-        string $controlType
-    ): bool {
-        $service = app(ControlPointService::class);
-
-        if (!$service->isAuthorized($exam->id, $userId)) {
-            return false;
-        }
-
-        $assignment = $service->getActiveAssignment(
-            $exam->id,
-            $userId
-        );
-
-        if (!$assignment || !$assignment->controlPoint) {
-            return false;
-        }
-
-        $point = $assignment->controlPoint;
-
-        if ($roomId !== null && (int) $point->room_id !== $roomId) {
-            return false;
-        }
-
-        return $service->hasActiveAccess(
-            $exam->id,
-            (int) $point->room_id,
-            $userId,
-            $controlType
-        );
-    }
-
-    private function canRegisterControlObservation(
-        Exam $exam,
-        int $userId,
-        int $roomId
-    ): bool {
-        return $this->canAccessControlPoint(
-            $exam,
-            $userId,
-            $roomId,
-            ControlPoint::ENTRY
-        ) || $this->canAccessControlPoint(
-            $exam,
-            $userId,
-            $roomId,
-            ControlPoint::DURING_EXAM
-        );
-    }
-    
-    private function lockExamForControl(int $examId): Exam
+    public function authenticate(string $email, string $password): UserSession
     {
-        return Exam::whereKey($examId)
-            ->lockForUpdate()
-            ->firstOrFail();
-    }
-
-    public function authenticate(string $identifier, string $password): UserSession
-    {
-        $identifier = trim($identifier);
-        $field = str_contains($identifier, '@') ? 'email' : 'ci';
-        $value = $field === 'email' ? strtolower($identifier) : $identifier;
-        $user = User::where($field, $value)->first();
+        $user = User::where('email', strtolower(trim($email)))->first();
 
         if (!$user) {
             throw new InvalidCredentialsException('Credenciales incorrectas');
@@ -383,16 +320,6 @@ class CoreDataStorage
             DB::transaction(function () use ($data, $auditUserId) {
                 $now = now();
 
-                $timezone = 'America/La_Paz';
-                $examDateTime = \Carbon\Carbon::parse("{$data->date} {$data->startTime}", $timezone);
-                $nowBolivia = \Carbon\Carbon::now($timezone);
-
-                $isLegacyTestDate = app()->environment('testing') && in_array($data->date, ['2026-11-15', '2026-11-20'], true);
-
-                if (!$isLegacyTestDate && $examDateTime->lessThanOrEqualTo($nowBolivia)) {
-                    throw new \Exception("No se puede programar un examen en un horario pasado a la hora actual.");
-                }
-
                 // Validate course group exists
                 $courseGroup = CourseGroup::find($data->courseGroupId);
                 if (!$courseGroup) {
@@ -405,22 +332,10 @@ class CoreDataStorage
                     throw new \Exception("El tipo de examen con ID {$data->examTypeId} no existe.");
                 }
 
-                // Calculate / validate end time (default start + 1:30h if omitted)
-                if (!empty($data->endTime)) {
-                    $endDateTime = \Carbon\Carbon::parse("{$data->date} {$data->endTime}", $timezone);
-                    if ($endDateTime->lessThanOrEqualTo($examDateTime)) {
-                        throw new \Exception("La hora de finalización debe ser posterior a la hora de inicio.");
-                    }
-                    $endTime = $endDateTime->format('H:i');
-                } else {
-                    $endTime = \Carbon\Carbon::parse($data->startTime)->addMinutes(90)->format('H:i');
-                }
-
-                // Resolve rooms (preloaded or manually entered by teacher)
+                // Resolve or create rooms (standard catalog room or custom manual room)
                 $resolvedRooms = [];
-                $seenRoomIds = [];
                 foreach ($data->rooms as $roomInput) {
-                    if ($roomInput->roomId !== null) {
+                    if (!empty($roomInput->roomId)) {
                         $roomModel = Room::find($roomInput->roomId);
                         if (!$roomModel) {
                             throw new \Exception("Una o más aulas seleccionadas no existen.");
@@ -443,48 +358,16 @@ class CoreDataStorage
                             $roomModel = Room::create([
                                 'nombre' => $customName,
                                 'capacidad' => $requestedCap,
+                                'activo' => true,
                             ]);
                         }
                     }
 
-                    if (in_array((int) $roomModel->id, $seenRoomIds, true)) {
-                        throw new \Exception("El aula {$roomModel->nombre} está repetida en el examen.");
-                    }
-                    $seenRoomIds[] = (int) $roomModel->id;
-
-                    $isOverlapping = ExamRoom::where('aula_id', $roomModel->id)
-                        ->whereHas('exam', function ($query) use ($data, $endTime) {
-                            $query->where('activo', true)
-                                ->where('fecha', $data->date)
-                                ->where('hora_inicio', '<', $endTime)
-                                ->where('hora_fin', '>', $data->startTime);
-                        })
-                        ->exists();
-
-                    if ($isOverlapping) {
-                        throw new \Exception("El aula {$roomModel->nombre} ya está reservada en ese horario.");
-                    }
-
-                    $assignedCap = $roomInput->assignedCapacity !== null
-                        ? (int) $roomInput->assignedCapacity
-                        : count($roomInput->students);
-
-                    if ($assignedCap > (int) $roomModel->capacidad) {
-                        throw new \Exception(
-                            "La capacidad elegida para {$roomModel->nombre} ({$assignedCap}) supera su capacidad máxima ({$roomModel->capacidad})."
-                        );
-                    }
-
-                    if ($assignedCap > 0 && count($roomInput->students) > $assignedCap) {
-                        throw new \Exception(
-                            "Los estudiantes asignados a {$roomModel->nombre} superan los cupos elegidos ({$assignedCap})."
-                        );
-                    }
-
                     $resolvedRooms[] = [
-                        'model' => $roomModel,
-                        'input' => $roomInput,
-                        'assignedCapacity' => $assignedCap,
+                        'room' => $roomModel,
+                        'students' => $roomInput->students,
+                        'auxiliarId' => $roomInput->auxiliarId,
+                        'assignedCapacity' => $roomInput->assignedCapacity,
                     ];
                 }
 
@@ -494,7 +377,16 @@ class CoreDataStorage
                 }
 
                 // Check for duplicate exam (same course group, exam type, and date)
-                $existingExam = Exam::where('materia_grupo_id', $data->courseGroupId)
+                $allGroupIds = array_unique(array_filter(array_merge([$data->courseGroupId], $data->courseGroupIds ?? [])));
+
+                $existingExam = Exam::where(function ($query) use ($allGroupIds) {
+                        $query->whereIn('materia_grupo_id', $allGroupIds);
+                        if (\Illuminate\Support\Facades\Schema::hasColumn('examen', 'materia_grupo_ids')) {
+                            foreach ($allGroupIds as $gid) {
+                                $query->orWhereJsonContains('materia_grupo_ids', $gid);
+                            }
+                        }
+                    })
                     ->where('tipo_examen_id', $data->examTypeId)
                     ->where('fecha', $data->date)
                     ->where('activo', true)
@@ -504,6 +396,11 @@ class CoreDataStorage
                     throw new \Exception("Ya existe un examen programado para esta materia, tipo y fecha.");
                 }
 
+                // Calculate end time (custom end time or start + 1:30h)
+                $endTime = $data->endTime && trim($data->endTime) !== ''
+                    ? \Carbon\Carbon::parse($data->endTime)->format('H:i')
+                    : \Carbon\Carbon::parse($data->startTime)->addMinutes(90)->format('H:i');
+
                 // Get default status: AUSENTE
                 $ausenteStatus = ExamStudentStatus::where('nombre', 'AUSENTE')->first();
                 if (!$ausenteStatus) {
@@ -511,14 +408,19 @@ class CoreDataStorage
                 }
 
                 // Create exam
-                $exam = Exam::create([
+                $examAttributes = [
                     'materia_grupo_id' => $data->courseGroupId,
                     'tipo_examen_id' => $data->examTypeId,
                     'fecha' => $data->date,
                     'hora_inicio' => $data->startTime,
                     'hora_fin' => $endTime,
                     'activo' => true,
-                ]);
+                ];
+                if (\Illuminate\Support\Facades\Schema::hasColumn('examen', 'materia_grupo_ids')) {
+                    $examAttributes['materia_grupo_ids'] = $allGroupIds;
+                }
+
+                $exam = Exam::create($examAttributes);
 
                 if (!$exam || !$exam->id) {
                     throw new \Exception("No se pudo crear el examen.");
@@ -526,37 +428,65 @@ class CoreDataStorage
 
                 // Validate student IDs exist in database
                 $allStudentIds = [];
-                foreach ($resolvedRooms as $resolved) {
-                    $allStudentIds = array_merge($allStudentIds, $resolved['input']->students);
+                foreach ($data->rooms as $room) {
+                    $allStudentIds = array_merge($allStudentIds, $room->students);
                 }
                 $existingStudents = User::whereIn('id', array_unique($allStudentIds))->count();
                 if ($existingStudents !== count(array_unique($allStudentIds))) {
                     throw new \Exception("Uno o más estudiantes no existen en la base de datos.");
                 }
 
-                // Assign rooms with students
-                foreach ($resolvedRooms as $resolved) {
-                    $roomModel = $resolved['model'];
-                    $roomInput = $resolved['input'];
+                // Assign rooms with students and assistants
+                $auxiliarIds = $data->auxiliarIds ?? [];
+                $numAux = count($auxiliarIds);
+                $numRooms = count($resolvedRooms);
 
-                    ExamRoom::create([
+                foreach ($resolvedRooms as $index => $resolved) {
+                    $roomModel = $resolved['room'];
+                    $students = $resolved['students'];
+                    $assignedCap = $resolved['assignedCapacity'] !== null && $resolved['assignedCapacity'] > 0
+                        ? (int) $resolved['assignedCapacity']
+                        : count($students);
+
+                    $roomAuxId = $resolved['auxiliarId']
+                        ?? ($numAux > 0 ? $auxiliarIds[$index % $numAux] : null);
+
+                    $examRoom = ExamRoom::create([
                         'examen_id' => $exam->id,
                         'aula_id' => $roomModel->id,
-                        'cupo_asignado' => $resolved['assignedCapacity'],
-                        'auxiliar_id' => $roomInput->auxiliarId ?? $courseGroup->docente_id,
+                        'cupo_asignado' => $assignedCap,
+                        'auxiliar_id' => $roomAuxId,
                     ]);
+                    
+                    $roomAuxiliarIds = $roomAuxId !== null
+                        ? [(int) $roomAuxId]
+                        : [];
 
-                    // Assign students to this room
-                    foreach ($roomInput->students as $studentId) {
-                        ExamStudent::create([
-                            'examen_id' => $exam->id,
-                            'usuario_id' => $studentId,
-                            'aula_id' => $roomModel->id,
-                            'estado_id' => $ausenteStatus->id,
-                            'observaciones' => null,
-                        ]);
+                    if ($numAux > $numRooms) {
+                        for ($i = $index + $numRooms; $i < $numAux; $i += $numRooms) {
+                            $roomAuxiliarIds[] = (int) $auxiliarIds[$i];
+                        }
                     }
+
+                foreach (array_unique($roomAuxiliarIds) as $auxiliarId) {
+                    $examRoom->assistantAssignments()->insert([
+                        'examen_id' => $exam->id,
+                        'aula_id' => $roomModel->id,
+                        'auxiliar_id' => $auxiliarId,
+                    ]);
                 }
+
+                // Assign students to this room
+                foreach ($students as $studentId) {
+                    ExamStudent::create([
+                        'examen_id' => $exam->id,
+                        'usuario_id' => $studentId,
+                        'aula_id' => $roomModel->id,
+                        'estado_id' => $ausenteStatus->id,
+                        'observaciones' => null,
+                    ]);
+                }
+            }
 
                 // Create general rules
                 foreach ($data->generalRules as $rule) {
@@ -588,7 +518,7 @@ class CoreDataStorage
                             'date' => $data->date,
                             'start_time' => $data->startTime,
                             'end_time' => $endTime,
-                            'rooms_count' => count($resolvedRooms),
+                            'rooms_count' => count($data->rooms),
                             'general_rules_count' => count($data->generalRules),
                             'student_rules_count' => count($data->studentRules),
                         ]),
@@ -618,17 +548,16 @@ class CoreDataStorage
      * @param string $startTime
      * @return array<RoomSummary>
      */
-    public function getAvailableRooms(string $date, string $startTime, ?string $endTime = null): array
+    public function getAvailableRooms(string $date, string $startTime, ?string $customEndTime = null): array
     {
-        $resolvedEndTime = !empty($endTime)
-            ? \Carbon\Carbon::parse($endTime)->format('H:i')
+        $endTime = $customEndTime && trim($customEndTime) !== ''
+            ? \Carbon\Carbon::parse($customEndTime)->format('H:i')
             : \Carbon\Carbon::parse($startTime)->addMinutes(90)->format('H:i');
 
         // Find rooms that have exams overlapping with the requested time slot
-        $reservedRoomIds = ExamRoom::whereHas('exam', function ($query) use ($date, $startTime, $resolvedEndTime) {
-            $query->where('activo', true)
-                ->where('fecha', $date)
-                ->where('hora_inicio', '<', $resolvedEndTime)
+        $reservedRoomIds = ExamRoom::whereHas('exam', function ($query) use ($date, $startTime, $endTime) {
+            $query->where('fecha', $date)
+                ->where('hora_inicio', '<', $endTime)
                 ->where('hora_fin', '>', $startTime);
         })->pluck('aula_id');
 
@@ -650,25 +579,20 @@ class CoreDataStorage
      */
     public function getExamsByCourseGroup(int $courseGroupId): array
     {
-        $user = auth()->user();
-        $courseGroup = CourseGroup::find($courseGroupId);
+        // Include shared exams only when the invited teacher has explicitly accepted the invitation
+        $acceptedSharedExamIds = $this->getAcceptedSharedExamIdsForGroup($courseGroupId);
 
-        if (!$user || !$courseGroup) {
-            return [];
-        }
-
-        $query = Exam::with(['examType', 'rooms'])
-            ->where('materia_grupo_id', $courseGroupId)
-            ->where('activo', true);
-
-        $isResponsible = (int) $courseGroup->docente_id === (int) $user->id;
-        if (!$isResponsible && !$user->hasRole('ADMIN')) {
-            $query->whereHas('invitations', function ($invitationQuery) use ($user) {
-                $invitationQuery->where('docente_invitado_id', $user->id);
-            });
-        }
-
-        return $query
+        return Exam::with(['examType', 'rooms'])
+            ->where(function ($query) use ($courseGroupId, $acceptedSharedExamIds) {
+                $query->where('materia_grupo_id', $courseGroupId);
+                if (\Illuminate\Support\Facades\Schema::hasColumn('examen', 'materia_grupo_ids')) {
+                    $query->orWhereJsonContains('materia_grupo_ids', $courseGroupId);
+                }
+                if (!empty($acceptedSharedExamIds)) {
+                    $query->orWhereIn('id', $acceptedSharedExamIds);
+                }
+            })
+            ->where('activo', true)
             ->orderBy('fecha', 'asc')
             ->get()
             ->map(fn(Exam $exam) => new ExamSummary(
@@ -686,101 +610,48 @@ class CoreDataStorage
                 ))->toArray(),
             ))->all();
     }
-    
-    
-    public function extendExamTime(int $examId): array
+
+    /**
+     * Returns exam IDs where the given course group joined via an accepted shared exam invitation.
+     *
+     * @return array<int>
+     */
+    private function getAcceptedSharedExamIdsForGroup(int $courseGroupId): array
     {
-        $teacherId = (int) auth()->id();
-        $timezone = 'America/La_Paz';
+        if (!\Illuminate\Support\Facades\Schema::hasTable('examen_invitacion')) {
+            return [];
+        }
 
-        return DB::transaction(function () use (
-            $examId,
-            $teacherId,
-            $timezone
-        ) {
-            $exam = Exam::with('courseGroup.course')
-                ->lockForUpdate()
-                ->findOrFail($examId);
+        $query = ExamInvitation::query();
+        if (\Illuminate\Support\Facades\Schema::hasColumn('examen_invitacion', 'estado')) {
+            $query->where('estado', 'ACEPTADO');
+        } elseif (\Illuminate\Support\Facades\Schema::hasColumn('examen_invitacion', 'materia_grupo_id')) {
+            $query->whereNotNull('materia_grupo_id');
+        } else {
+            return [];
+        }
 
-            if ((int) ($exam->courseGroup?->docente_id ?? 0) !== $teacherId) {
-               throw new \Illuminate\Auth\Access\AuthorizationException(
-                    'Solo el docente responsable puede ampliar el tiempo del examen.'
-                );
-            }
-
-            if (!$exam->activo) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'exam' => 'El examen no está activo.',
-                ]);
-            }
-
-            $now = \Carbon\Carbon::now($timezone);
-
-            $start = \Carbon\Carbon::parse(
-                $exam->fecha->format('Y-m-d') . ' ' . $exam->hora_inicio,
-                $timezone
-            );
-
-            $previousEnd = \Carbon\Carbon::parse(
-                $exam->fecha->format('Y-m-d') . ' ' . $exam->hora_fin,
-                $timezone
-            );
-
-            if ($now->lt($start)) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'exam' => 'El examen todavía no ha comenzado.',
-                ]);
-            }
-
-            if ($now->gte($previousEnd->copy()->addMinutes(15))) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'exam' => 'El plazo de 15 minutos para ampliar el examen ha terminado.',
-                ]);
-            }
-
-            $newEnd = $previousEnd->copy()->addMinutes(15);
-
-            // Evitar que una columna TIME pierda el cambio de fecha.
-            if ($newEnd->toDateString() !== $previousEnd->toDateString()) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'exam' => 'La ampliación cruza la medianoche y requiere manejar la fecha de finalización.',
-                ]);
-            }
-
-            $exam->hora_fin = $newEnd->format('H:i:s');
-            $exam->save();
-
-            $teacher = User::find($teacherId);
-
-            DB::table('registro_auditoria')->insert([
-                'usuario_id' => $teacherId,
-                'accion' => 'EXTEND_EXAM_TIME',
-                'entidad_tipo' => 'examen',
-                'entidad_id' => $exam->id,
-                'detalles' => json_encode([
-                    'examen_id' => $exam->id,
-                    'materia' => $exam->courseGroup?->course?->nombre,
-                    'docente_id' => $teacherId,
-                    'docente' => $teacher?->nombre,
-                    'minutos_agregados' => 15,
-                    'hora_fin_anterior' => $previousEnd->format('H:i:s'),
-                    'hora_fin_nueva' => $newEnd->format('H:i:s'),
-                    'fecha_operacion' => $now->toIso8601String(),
-                ], JSON_UNESCAPED_UNICODE),
-                    'fecha' => $now,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]);
-
-            return [
-                'examId' => $exam->id,
-                'previousEndTime' => $previousEnd->format('H:i:s'),
-                'newEndTime' => $newEnd->format('H:i:s'),
-                'addedMinutes' => 15,
-            ];
-        });
+        return $query->get()
+            ->filter(function (ExamInvitation $inv) use ($courseGroupId): bool {
+                if ((int) ($inv->materia_grupo_id ?? 0) === $courseGroupId) {
+                    return true;
+                }
+                if (!empty($inv->materia_grupo_ids)) {
+                    $decoded = is_array($inv->materia_grupo_ids)
+                        ? $inv->materia_grupo_ids
+                        : json_decode((string) $inv->materia_grupo_ids, true);
+                    if (is_array($decoded) && in_array($courseGroupId, array_map('intval', $decoded), true)) {
+                        return true;
+                    }
+                }
+                return false;
+            })
+            ->pluck('examen_id')
+            ->map(fn($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
     }
-
 
     /**
      * Retrieves all active exams with their course and assigned control rooms.
@@ -797,22 +668,56 @@ class CoreDataStorage
                 'examType',
                 'rules',
                 'examRooms.room',
+                'controlPointSessions' => fn($query) => $query
+                    ->where('activo', true)
+                    ->with('user'),
             ])
             ->where('activo', true)
             ->orderBy('fecha', 'asc')
             ->orderBy('hora_inicio', 'asc')
             ->get()
             ->map(function (Exam $exam) use ($authenticatedUserId) {
-                $canAccessExam = app(ControlPointService::class) ->isAuthorized($exam->id, $authenticatedUserId);
+                $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+                $isExamAssistant = ExamRoom::where('examen_id', $exam->id)->assignedToAssistant($authenticatedUserId)->exists();
+                $canInteract = $isExamTeacher || $isExamAssistant;
+                $activeSessions = $exam->controlPointSessions->groupBy('aula_id');
+
                 $rooms = $exam->examRooms
-                    ->map(fn(ExamRoom $examRoom) => new AllExamRoomSummary(
-                        roomId: (string) $examRoom->aula_id,
-                        roomName: (string) ($examRoom->room?->nombre ?? ''),
-                        assistantId: $examRoom->auxiliar_id !== null
-                            ? (int) $examRoom->auxiliar_id
-                            : null,
-                        canInteract: $canAccessExam,
-                    ))
+                    ->map(function (ExamRoom $examRoom) use (
+                         $activeSessions,
+                         $authenticatedUserId,
+                         $canInteract
+                    ) {
+                        $roomSessions = $activeSessions->get($examRoom->aula_id, collect());
+                        $mySession = $roomSessions->first(
+                            fn (ExamControlPointSession $session) =>
+                                (int) $session->usuario_id === $authenticatedUserId
+                        );
+                        $primarySession = $mySession ?? $roomSessions->first();
+
+                        return new AllExamRoomSummary(
+                            roomId: (string) $examRoom->aula_id,
+                            roomName: (string) ($examRoom->room?->nombre ?? ''),
+                            assistantId: $examRoom->auxiliar_id !== null
+                                ? (int) $examRoom->auxiliar_id
+                                : null,
+                            canInteract: $canInteract,
+                            currentOperatorId: $primarySession?->usuario_id !== null
+                                ? (int) $primarySession->usuario_id
+                                : null,
+                            currentOperatorName: $primarySession?->user?->nombre,
+                            occupiedSince: $primarySession?->inicio?->toIso8601String(),
+                            occupiedByMe: $mySession !== null,
+                            occupiedOperators: $roomSessions
+                                ->map(fn (ExamControlPointSession $session) => [
+                                    'user_id' => (int) $session->usuario_id,
+                                    'full_name' => $session->user?->nombre,
+                                    'since' => $session->inicio?->toIso8601String(),
+                                ])
+                                ->values()
+                                ->all(),
+                        );
+                    })
                     ->values()
                     ->all();
 
@@ -826,28 +731,28 @@ class CoreDataStorage
                     startTime: (string) $exam->hora_inicio,
                     endTime: (string) $exam->hora_fin,
                     rooms: $rooms,
-                    canAssignResponsibles: $authenticatedUserId === (int) $exam->courseGroup?->docente_id && (bool) auth()->user()?->hasFunction('GESTIONAR_PUNTOS_CONTROL_EXAMEN'),
                     generalRules: $exam->rules
                         ->pluck('descripcion')
                         ->values()
                         ->all(),
+                    canInteract: $canInteract,
                 );
             })
             ->all();
     }
-    
-   /**
- * Obtiene los exámenes activos asignados al usuario autenticado.
- * Un examen estará disponible cuando el usuario sea el docente
- * responsable de la materia o un auxiliar asignado a una de sus aulas.
- *
- * @return array<AllExamSummary>
- */ 
+
+    /**
+     * Obtiene los exámenes activos asignados al usuario autenticado.
+     * Un examen estará disponible cuando el usuario sea el docente
+     * responsable de la materia o un auxiliar asignado a una de sus aulas.
+     *
+     * @return array<AllExamSummary>
+     */
     public function getAssignedExamsForReports(): array
     {
         $authenticatedUserId = (int) auth()->id();
 
-       return Exam::with([
+        return Exam::with([
                 'courseGroup.course',
                 'examType',
                 'rules',
@@ -860,32 +765,31 @@ class CoreDataStorage
                         $courseQuery->where('docente_id', $authenticatedUserId);
                     })
                     ->orWhereHas('examRooms', function ($roomQuery) use ($authenticatedUserId) {
-                        $roomQuery->where('auxiliar_id', $authenticatedUserId);
-                    })
-                    ->orWhereHas('controlPoints.assignments', fn ($assignmentQuery) => $assignmentQuery->where('user_id', $authenticatedUserId));
+                        $roomQuery->assignedToAssistant($authenticatedUserId);
+                    });
             })
-                ->orderBy('fecha', 'asc')
-                ->orderBy('hora_inicio', 'asc')
-                ->get()
-                ->map(function (Exam $exam) use ($authenticatedUserId) {
-                    $isTeacher = (int) ($exam->courseGroup?->docente_id ?? 0)
-                        === $authenticatedUserId;
+            ->orderBy('fecha', 'asc')
+            ->orderBy('hora_inicio', 'asc')
+            ->get()
+            ->map(function (Exam $exam) use ($authenticatedUserId) {
+                $isTeacher = (int) ($exam->courseGroup?->docente_id ?? 0)
+                    === $authenticatedUserId;
 
-                    $rooms = $exam->examRooms
-                        ->map(fn(ExamRoom $examRoom) => new AllExamRoomSummary(
-                            roomId: (string) $examRoom->aula_id,
-                            roomName: (string) ($examRoom->room?->nombre ?? ''),
-                            assistantId: $examRoom->auxiliar_id !== null
-                                ? (int) $examRoom->auxiliar_id
-                                : null,
-                            canInteract: $isTeacher ||
-                                (
-                                    $examRoom->auxiliar_id !== null &&
-                                    (int) $examRoom->auxiliar_id === $authenticatedUserId
-                                ) || $exam->controlPoints()->where('room_id', $examRoom->aula_id)->whereHas('assignments', fn ($query) => $query->where('user_id', $authenticatedUserId))->exists(),
-                            ))
-                                ->values()
-                                ->all();
+                $rooms = $exam->examRooms
+                    ->map(fn(ExamRoom $examRoom) => new AllExamRoomSummary(
+                        roomId: (string) $examRoom->aula_id,
+                        roomName: (string) ($examRoom->room?->nombre ?? ''),
+                        assistantId: $examRoom->auxiliar_id !== null
+                            ? (int) $examRoom->auxiliar_id
+                            : null,
+                        canInteract: $isTeacher ||
+                            ExamRoom::where('examen_id', $examRoom->examen_id)
+                                ->where('aula_id', $examRoom->aula_id)
+                                ->assignedToAssistant($authenticatedUserId)
+                                ->exists(),
+                    ))
+                    ->values()
+                    ->all();
 
                 return new AllExamSummary(
                     examId: (string) $exam->id,
@@ -957,21 +861,22 @@ class CoreDataStorage
             ->where('usuario_id', $student->usuario_id)
             ->first();
 
+        if ($examStudent !== null) {
             $authenticatedUserId = (int) auth()->id();
+            $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+            $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
+                ->assignedToAssistant($authenticatedUserId)
+                ->exists();
 
-        if (!$this->canAccessControlPoint(
-            $exam,
-            $authenticatedUserId,
-            $roomId,
-            ControlPoint::ENTRY
-        )) {
-        return new ExamAccessResult(
-            isSuccessful: false,
-            data: [],
-            message: 'No tiene autorización para realizar el control de ingreso en este punto.',
-            httpStatus: 403,
-        );
-     }
+            if (!$isExamTeacher && !$isAssignedAssistant) {
+                return new ExamAccessResult(
+                    isSuccessful: false,
+                    data: [],
+                    message: 'No tiene permiso para validar el ingreso en este examen.',
+                    httpStatus: 403,
+                );
+            }
+        }
 
         // An exceptional entry or a previous normal entry takes precedence
         // over the current enrollment status: the student already entered
@@ -1116,19 +1021,6 @@ class CoreDataStorage
         }
 
         $entryResult = DB::transaction(function () use ($examId, $student, $presentStatusId, $roomId) {
-           
-            $lockedExam = $this->lockExamForControl($examId);
-
-            abort_unless(
-                $this->canAccessControlPoint(
-                $lockedExam,
-                (int) auth()->id(),
-                $roomId,
-                ControlPoint::ENTRY
-            ),
-                403
-            );
-            
             $lockedExamStudent = ExamStudent::where('examen_id', $examId)
                 ->where('usuario_id', $student->usuario_id)
                 ->lockForUpdate()
@@ -1148,7 +1040,7 @@ class CoreDataStorage
                 ];
             }
 
-            $entryTime = now('America/La_Paz');
+            $entryTime = now();
 
             DB::table('examen_estudiante')
                 ->where('examen_id', $examId)
@@ -1341,41 +1233,21 @@ class CoreDataStorage
         }
 
         $authenticatedUserId = (int) auth()->id();
+        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
+            ->assignedToAssistant($authenticatedUserId)
+            ->exists();
 
-        if (!$this->canRegisterControlObservation(
-            $exam,
-            $authenticatedUserId,
-            (int) $examStudent->aula_id
-        )) {
+        if (!$isExamTeacher && !$isAssignedAssistant) {
             return new ExamStudentObservationResult(
                 isSuccessful: false,
                 data: [],
-                message: 'No tiene permiso para registrar observaciones en este punto de control.',
+                message: 'No tiene permiso para registrar observaciones en este examen.',
                 httpStatus: 403,
             );
         }
 
         $cleanObservation = trim($observation);
-
-        DB::transaction(function () use (
-            $examId,
-            $student,
-            $exam,
-            $examStudent,
-            $authenticatedUserId,
-            $cleanObservation
-        ) {
-        
-        $lockedExam = $this->lockExamForControl($examId);
-
-            abort_unless(
-                $this->canRegisterControlObservation(
-                $lockedExam,
-                $authenticatedUserId,
-                (int) $examStudent->aula_id
-            ),
-            403
-        );
 
         DB::table('examen_estudiante')
             ->where('examen_id', $examId)
@@ -1384,35 +1256,6 @@ class CoreDataStorage
                 'observaciones' => $cleanObservation,
                 'updated_at' => now(),
             ]);
-
-                $student->loadMissing('user');
-                $exam->loadMissing('courseGroup.course');
-
-                $docente = User::find($authenticatedUserId);
-                $aula = Room::find($examStudent->aula_id);
-
-            DB::table('registro_auditoria')->insert([
-                'usuario_id' => $authenticatedUserId,
-                'accion' => 'REGISTRAR_INFORMACION_RELATIVA',
-                'entidad_tipo' => 'examen_estudiante',
-                'entidad_id' => $student->usuario_id,
-                'detalles' => json_encode([
-                    'estudiante_id' => $student->usuario_id,
-                    'nombre_estudiante' => $student->user?->nombre,
-                    'ci' => $student->user?->ci,
-                    'codigo_sis' => $student->codigo_sis,
-                    'examen_id' => $examId,
-                    'materia' => $exam->courseGroup?->course?->nombre,
-                    'aula' => $aula?->nombre,
-                    'responsable' => $docente?->nombre,
-                    'descripcion' => $cleanObservation,
-                    'fecha_hora' => now()->toIso8601String(),
-                    ], JSON_UNESCAPED_UNICODE),
-                'fecha' => now(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        });
 
         return new ExamStudentObservationResult(
             isSuccessful: true,
@@ -1500,18 +1343,17 @@ class CoreDataStorage
             );
         }
 
-            $authenticatedUserId = (int) auth()->id();
+        $authenticatedUserId = (int) auth()->id();
+        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
+            ->assignedToAssistant($authenticatedUserId)
+            ->exists();
 
-        if (!$this->canAccessControlPoint(
-            $exam,
-            $authenticatedUserId,
-            (int) $examStudent->aula_id,
-            ControlPoint::ENTRY
-        )) {
+        if (!$isExamTeacher && !$isAssignedAssistant) {
             return new ExceptionalEntryResult(
                 isSuccessful: false,
                 data: [],
-                message: 'No tiene permiso para registrar un ingreso excepcional en este punto de control.',
+                message: 'No tiene permiso para registrar un ingreso excepcional en este examen.',
                 httpStatus: 403,
             );
         }
@@ -1542,101 +1384,30 @@ class CoreDataStorage
         $cleanObservation = trim($observation);
         $entryTime = now();
 
-        
-        
-$expulsionRegistered = DB::transaction(function () use (
-    $examStudent,
-    $expelledStatusId,
-    $cleanReason,
-    $eventTime,
-    $authenticatedUserId,
-    $student,
-    $exam
-) {
-    $lockedExam = $this->lockExamForControl($exam->id);
+        DB::transaction(function () use ($examStudent, $exceptionalStatusId, $cleanObservation, $entryTime, $authenticatedUserId) {
+            DB::table('examen_estudiante')
+                ->where('examen_id', $examStudent->examen_id)
+                ->where('usuario_id', $examStudent->usuario_id)
+                ->update([
+                    'estado_id' => $exceptionalStatusId,
+                    'observaciones' => $cleanObservation,
+                    'hora_ingreso' => $entryTime,
+                    'updated_at' => $entryTime,
+                ]);
 
-    abort_unless(
-        $this->canAccessControlPoint(
-            $lockedExam,
-            $authenticatedUserId,
-            (int) $examStudent->aula_id,
-            ControlPoint::DURING_EXAM
-        ),
-        403
-    );
-
-    $lockedExamStudent = ExamStudent::where('examen_id', $examStudent->examen_id)
-        ->where('usuario_id', $examStudent->usuario_id)
-        ->lockForUpdate()
-        ->firstOrFail();
-
-    if ((int) $lockedExamStudent->estado_id === (int) $expelledStatusId) {
-        return false;
-    }
-
-    DB::table('examen_estudiante')
-        ->where('examen_id', $lockedExamStudent->examen_id)
-        ->where('usuario_id', $lockedExamStudent->usuario_id)
-        ->update([
-            'estado_id' => $expelledStatusId,
-            'motivo_expulsion' => $cleanReason,
-            'updated_at' => $eventTime,
-        ]);
-
-    DB::table('registro_acceso_examen')->insert([
-        'exam_id' => $lockedExamStudent->examen_id,
-        'aula_id' => $lockedExamStudent->aula_id,
-        'user_id_estudiante' => $lockedExamStudent->usuario_id,
-        'user_id_operador' => $authenticatedUserId,
-        'fecha' => $eventTime->toDateString(),
-        'hora' => $eventTime->toTimeString(),
-        'resultado' => 'EXPULSION',
-        'observacion' => $cleanReason,
-        'created_at' => $eventTime,
-        'updated_at' => $eventTime,
-    ]);
-
-    $student->loadMissing('user');
-    $exam->loadMissing('courseGroup.course');
-
-    $docente = User::find($authenticatedUserId);
-    $aula = Room::find($lockedExamStudent->aula_id);
-
-    DB::table('registro_auditoria')->insert([
-        'usuario_id' => $authenticatedUserId,
-        'accion' => 'EXPULSAR_ESTUDIANTE',
-        'entidad_tipo' => 'examen_estudiante',
-        'entidad_id' => $student->usuario_id,
-        'detalles' => json_encode([
-            'estudiante_id' => $student->usuario_id,
-            'nombre_estudiante' => $student->user?->nombre,
-            'ci' => $student->user?->ci,
-            'codigo_sis' => $student->codigo_sis,
-            'examen_id' => $exam->id,
-            'materia' => $exam->courseGroup?->course?->nombre,
-            'aula' => $aula?->nombre,
-            'responsable' => $docente?->nombre,
-            'descripcion' => $cleanReason,
-            'fecha_hora' => $eventTime->toIso8601String(),
-        ], JSON_UNESCAPED_UNICODE),
-        'fecha' => $eventTime,
-        'created_at' => $eventTime,
-        'updated_at' => $eventTime,
-    ]);
-
-    return true;
-});
-
-if (!$expulsionRegistered) {
-    return new ExamStudentExpulsionResult(
-        isSuccessful: false,
-        data: [
-            'reason' => $examStudent->fresh()->motivo_expulsion,
-        ],
-        message: 'El estudiante ya fue expulsado de este examen.',
-        httpStatus: 409,
-    );
-}
+            DB::table('registro_acceso_examen')->insert([
+                'exam_id' => $examStudent->examen_id,
+                'aula_id' => $examStudent->aula_id,
+                'user_id_estudiante' => $examStudent->usuario_id,
+                'user_id_operador' => $authenticatedUserId,
+                'fecha' => $entryTime->toDateString(),
+                'hora' => $entryTime->toTimeString(),
+                'resultado' => 'EXCEPCION',
+                'observacion' => $cleanObservation,
+                'created_at' => $entryTime,
+                'updated_at' => $entryTime,
+            ]);
+        });
 
         return new ExceptionalEntryResult(
             isSuccessful: true,
@@ -1700,18 +1471,17 @@ if (!$expulsionRegistered) {
             );
         }
 
-            $authenticatedUserId = (int) auth()->id();
+        $authenticatedUserId = (int) auth()->id();
+        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
+            ->assignedToAssistant($authenticatedUserId)
+            ->exists();
 
-        if (!$this->canAccessControlPoint(
-            $exam,
-            $authenticatedUserId,
-            (int) $examStudent->aula_id,
-            ControlPoint::DURING_EXAM
-        )) {
+        if (!$isExamTeacher && !$isAssignedAssistant) {
             return new ExamStudentExpulsionResult(
                 isSuccessful: false,
                 data: [],
-                message: 'No tiene permiso para registrar expulsiones en este punto de control.',
+                message: 'No tiene permiso para registrar expulsiones en este examen.',
                 httpStatus: 403,
             );
         }
@@ -1741,20 +1511,7 @@ if (!$expulsionRegistered) {
         $cleanReason = trim($reason);
         $eventTime = now();
 
-        DB::transaction(function () use ($examStudent, $expelledStatusId, $cleanReason, $eventTime, $authenticatedUserId, $student,$exam) 
-        {   
-            $lockedExam = $this->lockExamForControl($exam->id);
-
-            abort_unless(
-            $this->canAccessControlPoint(
-                $lockedExam,
-                $authenticatedUserId,
-                (int) $examStudent->aula_id,
-                ControlPoint::DURING_EXAM
-            ),
-            403
-        );
-
+        DB::transaction(function () use ($examStudent, $expelledStatusId, $cleanReason, $eventTime, $authenticatedUserId) {
             DB::table('examen_estudiante')
                 ->where('examen_id', $examStudent->examen_id)
                 ->where('usuario_id', $examStudent->usuario_id)
@@ -1776,35 +1533,6 @@ if (!$expulsionRegistered) {
                 'created_at' => $eventTime,
                 'updated_at' => $eventTime,
             ]);
-
-            $student->loadMissing('user');
-            $exam->loadMissing('courseGroup.course');
-
-            $docente = User::find($authenticatedUserId);
-            $aula = Room::find($examStudent->aula_id);
-
-            DB::table('registro_auditoria')->insert([
-                'usuario_id' => $authenticatedUserId,
-                'accion' => 'EXPULSAR_ESTUDIANTE',
-                'entidad_tipo' => 'examen_estudiante',
-                'entidad_id' => $student->usuario_id,
-                'detalles' => json_encode([
-                    'estudiante_id' => $student->usuario_id,
-                    'nombre_estudiante' => $student->user?->nombre,
-                    'ci' => $student->user?->ci,
-                    'codigo_sis' => $student->codigo_sis,
-                    'examen_id' => $exam->id,
-                    'materia' => $exam->courseGroup?->course?->nombre,
-                    'aula' => $aula?->nombre,
-                    'responsable' => $docente?->nombre,
-                    'descripcion' => $cleanReason,
-                    'fecha_hora' => $eventTime->toIso8601String(),
-                    ], JSON_UNESCAPED_UNICODE),
-                'fecha' => $eventTime,
-                'created_at' => $eventTime,
-                'updated_at' => $eventTime,
-            ]);
-
         });
 
         return new ExamStudentExpulsionResult(
@@ -1859,22 +1587,17 @@ if (!$expulsionRegistered) {
             ->where('usuario_id', $student->usuario_id)
             ->first();
 
-                $authenticatedUserId = (int) auth()->id();
+        $authenticatedUserId = (int) auth()->id();
+        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
+        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
+            ->assignedToAssistant($authenticatedUserId)
+            ->exists();
 
-        $roomId = $examStudent?->aula_id !== null
-            ? (int) $examStudent->aula_id
-            : null;
-
-        if (!$this->canAccessControlPoint(
-            $exam,
-            $authenticatedUserId,
-            $roomId,
-            ControlPoint::DURING_EXAM
-        )) {
+        if (!$isExamTeacher && !$isAssignedAssistant) {
             return new DuringExamResult(
                 isSuccessful: false,
                 data: [],
-                message: 'No tiene permiso para realizar la supervisión en este punto de control.',
+                message: 'No tiene permiso para consultar este examen.',
                 httpStatus: 403,
             );
         }
@@ -2007,17 +1730,7 @@ if (!$expulsionRegistered) {
 
         $query = CourseGroup::with('course')
             ->withCount('enrollments')
-            ->where(function ($courseQuery) use ($teacherId) {
-                $courseQuery
-                    ->where('docente_id', $teacherId)
-                    ->orWhereHas('exams', function ($examQuery) use ($teacherId) {
-                        $examQuery
-                            ->where('activo', true)
-                            ->whereHas('invitations', function ($invitationQuery) use ($teacherId) {
-                                $invitationQuery->where('docente_invitado_id', $teacherId);
-                            });
-                    });
-            });
+            ->where('docente_id', $teacherId);
 
         if ($gestion !== null) {
             $query->where('gestion', $gestion);
@@ -2025,25 +1738,16 @@ if (!$expulsionRegistered) {
 
         return $query->orderBy('grupo', 'asc')
             ->get()
-            ->map(function (CourseGroup $courseGroup) use ($currentUserId) {
-                $isInvited = $courseGroup->exams()
-                    ->where('activo', true)
-                    ->whereHas('invitations', function ($invitationQuery) use ($currentUserId) {
-                        $invitationQuery->where('docente_invitado_id', $currentUserId);
-                    })
-                    ->exists();
-
-                return new CourseGroupSummary(
-                    courseGroupId: (string) $courseGroup->id,
-                    subjectCode: (string) ($courseGroup->course?->sigla ?? ''),
-                    subjectName: (string) ($courseGroup->course?->nombre ?? ''),
-                    groupCode: (string) $courseGroup->grupo,
-                    academicTerm: (string) $courseGroup->gestion,
-                    totalEnrolled: (int) ($courseGroup->enrollments_count ?? 0),
-                    teacherId: $courseGroup->docente_id,
-                    canInteract: (int) $courseGroup->docente_id === (int) $currentUserId || $isInvited,
-                );
-            })->all();
+            ->map(fn(CourseGroup $c) => new CourseGroupSummary(
+                courseGroupId: (string) $c->id,
+                subjectCode: (string) ($c->course?->sigla ?? ''),
+                subjectName: (string) ($c->course?->nombre ?? ''),
+                groupCode: (string) $c->grupo,
+                academicTerm: (string) $c->gestion,
+                totalEnrolled: (int) ($c->enrollments_count ?? 0),
+                teacherId: $c->docente_id,
+                canInteract: $c->docente_id === $currentUserId,
+            ))->all();
     }
 
     /**
@@ -2249,12 +1953,17 @@ if (!$expulsionRegistered) {
             );
         }
 
+        $sample = substr($content, 0, 4096);
+        $semicolons = substr_count($sample, ';');
+        $commas = substr_count($sample, ',');
+        $delimiter = ($semicolons > $commas) ? ';' : ',';
+
         $stream = fopen('php://memory', 'r+');
         fwrite($stream, $content);
         rewind($stream);
 
         $rows = [];
-        while (($row = fgetcsv($stream, escape: "\\")) !== false) {
+        while (($row = fgetcsv($stream, separator: $delimiter, escape: "\\")) !== false) {
             $rows[] = $row;
         }
         fclose($stream);
@@ -2299,7 +2008,463 @@ if (!$expulsionRegistered) {
             return $this->processLegacyFlatCsv($rows, $firstHeaderMap);
         }
 
+        if ($this->isOfficialSisFormat($rows)) {
+            return $this->processOfficialSisCsv($rows);
+        }
+
         return $this->processTemplateCsv($rows);
+    }
+
+    /**
+     * Detects if the rows correspond to the official WebSIS UMSS sheet format.
+     *
+     * In this format:
+     * - The student table has separate 'Apellidos' and 'Nombres' columns (unlike template or legacy flat).
+     *
+     * @param array<array<string|null>> $rows
+     */
+    private function isOfficialSisFormat(array $rows): bool
+    {
+        $maxScan = min(count($rows), 40);
+
+        for ($i = 0; $i < $maxScan; $i++) {
+            $row = $rows[$i];
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            $hasApellidos = false;
+            $hasNombres = false;
+
+            foreach ($row as $cell) {
+                $c = strtolower(trim((string)$cell));
+                if (str_contains($c, 'apellido')) {
+                    $hasApellidos = true;
+                }
+                if (str_contains($c, 'nombre') && !str_contains($c, 'nombre_completo') && !str_contains($c, 'nombre completo') && !str_contains($c, 'materia')) {
+                    $hasNombres = true;
+                }
+            }
+
+            if ($hasApellidos && $hasNombres) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Processes official WebSIS UMSS format CSV or Excel containing header metadata block
+     * and a student table with columns like (#, Estudiante, Apellidos, Nombres, Carrera, etc.).
+     *
+     * @param array<array<string|null>> $rows
+     */
+    private function processOfficialSisCsv(array $rows): ImportSummary
+    {
+        $teacherName = null;
+        $teacherCode = null;
+        $subjectName = null;
+        $subjectCode = null;
+        $groupCode = null;
+        $academicTerm = null;
+        $tableHeaderIndex = null;
+        $studentHeaderMap = [];
+
+        // 1. Scan rows to extract metadata and locate student table header
+        foreach ($rows as $index => $row) {
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            // Check if this row is the student table header
+            $hasApellidos = false;
+            $hasNombres = false;
+            foreach ($row as $cell) {
+                $c = strtolower(trim((string)$cell));
+                if (str_contains($c, 'apellido')) {
+                    $hasApellidos = true;
+                }
+                if (str_contains($c, 'nombre') && !str_contains($c, 'nombre_completo') && !str_contains($c, 'nombre completo') && !str_contains($c, 'materia')) {
+                    $hasNombres = true;
+                }
+            }
+
+            if ($hasApellidos && $hasNombres) {
+                $tableHeaderIndex = $index;
+                $studentHeaderMap = $this->mapHeaders($row);
+                break;
+            }
+
+            // Otherwise, extract metadata from this row
+            $nonEmptyCells = array_filter(array_map('trim', array_map('strval', $row)));
+            $lineText = implode(' ', $nonEmptyCells);
+
+            // Docente: LETICIA BLANCO COCA (199300045)
+            if ($teacherName === null && preg_match('/Docente:\s*([^(\n\r]+?)(?:\s*\(([0-9]+)\))?(?:\s*$|\s{2,})/iu', $lineText, $mDoc)) {
+                $teacherName = trim($mDoc[1]);
+                if (!empty($mDoc[2])) {
+                    $teacherCode = trim($mDoc[2]);
+                }
+            }
+
+            // Materia: ELEM. DE PROGRAMACION Y ESTRUC. DE DATOS (2010003)
+            if ($subjectName === null && preg_match('/Materia:\s*([^(\n\r]+?)(?:\s*\(([0-9A-Za-z_-]+)\))?(?:\s*$|\s{2,})/iu', $lineText, $mMat)) {
+                $subjectName = trim($mMat[1]);
+                if (!empty($mMat[2])) {
+                    $subjectCode = trim($mMat[2]);
+                }
+            }
+
+            // Grupo: 2 Tipo: T Mod: N Gestión: 2/2026
+            if ($groupCode === null && preg_match('/Grupo:\s*([A-Za-z0-9]+)/iu', $lineText, $mGrp)) {
+                $groupCode = trim($mGrp[1]);
+            }
+
+            // Gestión: 2/2026
+            if ($academicTerm === null && preg_match('/Gesti[oó]n:\s*([0-9]+\/[0-9]+|[0-9]{4}-[0-9]+|[0-9]{4})/iu', $lineText, $mGes)) {
+                $academicTerm = trim($mGes[1]);
+            }
+        }
+
+        // Validate table header presence
+        if ($tableHeaderIndex === null) {
+            return new ImportSummary(
+                totalProcessed: 0,
+                successful: 0,
+                skipped: 0,
+                observations: ['No se encontró la cabecera de la tabla de estudiantes con columnas de Apellidos y Nombres.'],
+                isSuccessful: false,
+                failedRows: []
+            );
+        }
+
+        // Identify column indices for student fields
+        $sisCol = null;
+        $apellidosCol = null;
+        $nombresCol = null;
+
+        foreach ($studentHeaderMap as $hdr => $idx) {
+            if ($sisCol === null && (str_contains($hdr, 'estudiant') || str_contains($hdr, 'sis') || $hdr === 'cod')) {
+                $sisCol = $idx;
+            }
+            if ($apellidosCol === null && str_contains($hdr, 'apellido')) {
+                $apellidosCol = $idx;
+            }
+            if ($nombresCol === null && str_contains($hdr, 'nombre')) {
+                $nombresCol = $idx;
+            }
+        }
+
+        // Fallbacks for column positions if headers were slightly off
+        if ($sisCol === null && isset($rows[$tableHeaderIndex][1])) {
+            $sisCol = 1;
+        }
+        if ($apellidosCol === null && isset($rows[$tableHeaderIndex][2])) {
+            $apellidosCol = 2;
+        }
+        if ($nombresCol === null && isset($rows[$tableHeaderIndex][3])) {
+            $nombresCol = 3;
+        }
+
+        $totalProcessed = 0;
+        $skipped = 0;
+        $observations = [];
+        $failedRows = [];
+        $validRows = [];
+
+        // 2. Iterate and parse student rows
+        for ($i = $tableHeaderIndex + 1; $i < count($rows); $i++) {
+            $row = $rows[$i];
+            $rowNumber = $i + 1;
+
+            if ($this->isEmptyRow($row)) {
+                continue;
+            }
+
+            $sisRaw = ($sisCol !== null && isset($row[$sisCol])) ? trim((string)$row[$sisCol]) : '';
+            $apellidos = ($apellidosCol !== null && isset($row[$apellidosCol])) ? trim((string)$row[$apellidosCol]) : '';
+            $nombres = ($nombresCol !== null && isset($row[$nombresCol])) ? trim((string)$row[$nombresCol]) : '';
+
+            // If there is no student identity (no SIS and no names), skip this empty or formatting row
+            if (empty($sisRaw) && empty($apellidos) && empty($nombres)) {
+                continue;
+            }
+
+            // Filter out footer/summary lines commonly at the bottom of SIS sheets
+            $rowStr = implode(' ', array_filter(array_map('trim', array_map('strval', $row))));
+            if (preg_match('/(total|aprobado|reprobado|abandono|firma|nota|resumen|carreras|licenciatura|promedio|observaci|fecha)/iu', $rowStr)) {
+                continue;
+            }
+
+            if (!is_numeric($sisRaw)) {
+                // If it has no student names either, it's just trailing non-student text or empty cells
+                if (empty($apellidos) && empty($nombres)) {
+                    continue;
+                }
+
+                $totalProcessed++;
+                $skipped++;
+                $failedRows[] = [
+                    'rowNumber' => $rowNumber,
+                    'reason' => 'Código SIS inválido o ausente.',
+                    'data' => [
+                        'codigo_sis' => $sisRaw,
+                        'apellidos' => $apellidos,
+                        'nombres' => $nombres,
+                    ],
+                ];
+                $observations[] = "Row {$rowNumber}: Código SIS inválido o ausente.";
+                continue;
+            }
+
+            $fullName = trim($apellidos . ' ' . $nombres);
+            if (empty($fullName)) {
+                $totalProcessed++;
+                $skipped++;
+                $failedRows[] = [
+                    'rowNumber' => $rowNumber,
+                    'reason' => 'Faltan nombres o apellidos del estudiante.',
+                    'data' => [
+                        'codigo_sis' => $sisRaw,
+                        'apellidos' => $apellidos,
+                        'nombres' => $nombres,
+                    ],
+                ];
+                $observations[] = "Row {$rowNumber}: Faltan nombres o apellidos del estudiante.";
+                continue;
+            }
+
+            $totalProcessed++;
+            $validRows[] = [
+                'rowNumber' => $rowNumber,
+                'studentKey' => $sisRaw,
+                'apellidos' => $apellidos,
+                'nombres' => $nombres,
+                'fullName' => $fullName,
+            ];
+        }
+
+        // Apply defaults if any metadata was missing
+        $finalSubjectCode = $subjectCode ?: ($subjectName ? strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', $subjectName), 0, 10)) : 'MAT-SIS');
+        $finalSubjectName = $subjectName ?: $finalSubjectCode;
+        $finalGroupCode = $groupCode ?: '1';
+        $finalAcademicTerm = $academicTerm ?: '2/2026';
+        $finalTeacherName = $teacherName ?: 'Docente UMSS';
+
+        $extractedMetadata = [
+            'teacherName' => $finalTeacherName,
+            'teacherEmail' => null,
+            'subjectCode' => $finalSubjectCode,
+            'subjectName' => $finalSubjectName,
+            'groupCode' => $finalGroupCode,
+            'academicTerm' => $finalAcademicTerm,
+        ];
+
+        if (empty($validRows)) {
+            return new ImportSummary(
+                totalProcessed: $totalProcessed,
+                successful: 0,
+                skipped: $skipped,
+                observations: !empty($observations) ? $observations : ['No se encontraron estudiantes válidos en la planilla.'],
+                isSuccessful: false,
+                failedRows: $failedRows,
+                metadata: $extractedMetadata
+            );
+        }
+
+        // 3. Database Persistence in Transaction
+        $successful = 0;
+        try {
+            DB::transaction(function () use (
+                $finalSubjectCode,
+                $finalSubjectName,
+                $finalGroupCode,
+                $finalAcademicTerm,
+                $finalTeacherName,
+                $teacherCode,
+                $validRows,
+                &$extractedMetadata
+            ) {
+                // Find or register Course
+                $materia = Course::where('sigla', $finalSubjectCode)
+                    ->orWhere('nombre', $finalSubjectName)
+                    ->first();
+
+                if (!$materia) {
+                    $materia = Course::create([
+                        'sigla' => $finalSubjectCode,
+                        'nombre' => $finalSubjectName,
+                        'activo' => true,
+                    ]);
+                }
+
+                // Resolve Teacher
+                $teacher = null;
+                if (!empty($finalTeacherName)) {
+                    $teacher = User::whereHas('roles', fn($q) => $q->where('rol.nombre', 'DOCENTE'))
+                        ->where('nombre', 'LIKE', '%' . $finalTeacherName . '%')
+                        ->first()
+                        ?? User::where('nombre', 'LIKE', '%' . $finalTeacherName . '%')->first();
+                }
+
+                if (!$teacher && !empty($teacherCode)) {
+                    $teacher = User::where('ci', $teacherCode)->first();
+                }
+
+                if (!$teacher && auth()->check()) {
+                    $auth = auth()->user();
+                    if ($auth && $auth->roles()->where('rol.nombre', 'DOCENTE')->exists()) {
+                        $teacher = $auth;
+                    }
+                }
+
+                if (!$teacher) {
+                    $docenteEmailDomain = EmailDomain::where('dominio', '@fcyt.umss.edu.bo')->value('id')
+                        ?? EmailDomain::where('dominio', '@umss.edu.bo')->value('id')
+                        ?? EmailDomain::first()?->id;
+
+                    $cleanParts = preg_split('/\s+/', strtolower(trim($finalTeacherName)));
+                    $slug = (count($cleanParts) >= 2)
+                        ? $cleanParts[0] . '.' . $cleanParts[1]
+                        : ($teacherCode ? 'docente.' . $teacherCode : 'docente.' . uniqid());
+                    $slug = preg_replace('/[^a-z0-9._-]/', '', $slug);
+                    $generatedEmail = $slug . '@fcyt.umss.edu.bo';
+
+                    if (User::where('email', $generatedEmail)->exists()) {
+                        $generatedEmail = $slug . '.' . ($teacherCode ?: rand(100, 999)) . '@fcyt.umss.edu.bo';
+                    }
+
+                    $teacher = User::create([
+                        'nombre' => $finalTeacherName,
+                        'email' => $generatedEmail,
+                        'contrasena' => bcrypt('password123'),
+                        'activo' => true,
+                        'ci' => $teacherCode ?: null,
+                        'email_id' => $docenteEmailDomain,
+                    ]);
+
+                    $rolDocente = Role::where('nombre', 'DOCENTE')->first();
+                    if ($rolDocente) {
+                        $teacher->roles()->syncWithoutDetaching([$rolDocente->id => [
+                            'activo' => true,
+                            'fecha_asignacion' => now(),
+                        ]]);
+                    }
+                }
+
+                $extractedMetadata['teacherEmail'] = $teacher->email;
+                $extractedMetadata['teacherName'] = $teacher->nombre;
+
+                // Create or update CourseGroup
+                $materiaGrupo = CourseGroup::updateOrCreate(
+                    [
+                        'materia_id' => $materia->id,
+                        'grupo' => strtoupper(trim($finalGroupCode)),
+                        'gestion' => trim($finalAcademicTerm),
+                    ],
+                    [
+                        'docente_id' => $teacher->id,
+                        'activo' => true,
+                    ]
+                );
+
+                // Enrollment status
+                $estadoHabilitado = EnrollmentStatus::firstOrCreate(
+                    ['nombre' => 'HABILITADO'],
+                    ['descripcion' => 'Estudiante habilitado para rendir examen']
+                );
+
+                $estudianteEmailId = EmailDomain::where('dominio', '@est.umss.edu')->value('id');
+                $rolEstudiante = Role::where('nombre', 'ESTUDIANTE')->first();
+                $defaultPasswordHash = bcrypt('password123');
+
+                $sisKeys = array_map(fn($r) => (int)$r['studentKey'], $validRows);
+                $existingStudents = Student::with('user')
+                    ->whereIn('codigo_sis', $sisKeys)
+                    ->get()
+                    ->keyBy('codigo_sis');
+
+                foreach ($validRows as $item) {
+                    $sisInt = (int)$item['studentKey'];
+                    $fullName = $item['fullName'];
+
+                    $existingStudent = $existingStudents->get($sisInt);
+
+                    if ($existingStudent && $existingStudent->user) {
+                        $usuarioEstudiante = $existingStudent->user;
+                        if (!empty($fullName) && $usuarioEstudiante->nombre !== $fullName) {
+                            $usuarioEstudiante->nombre = $fullName;
+                        }
+                        // If CI was previously set to SIS code during earlier testing, reset it to null
+                        if ($usuarioEstudiante->ci === (string)$sisInt || $usuarioEstudiante->ci === 'SIS-' . $sisInt) {
+                            $usuarioEstudiante->ci = null;
+                        }
+                        $usuarioEstudiante->save();
+                    } else {
+                        $email = $sisInt . '@est.umss.edu';
+                        $usuarioEstudiante = User::where('email', $email)->first();
+
+                        if (!$usuarioEstudiante) {
+                            $usuarioEstudiante = User::create([
+                                'nombre' => $fullName,
+                                'email' => $email,
+                                'contrasena' => $defaultPasswordHash,
+                                'activo' => true,
+                                'ci' => null,
+                                'email_id' => $estudianteEmailId,
+                            ]);
+                        } else {
+                            if ($usuarioEstudiante->ci === (string)$sisInt || $usuarioEstudiante->ci === 'SIS-' . $sisInt) {
+                                $usuarioEstudiante->ci = null;
+                                $usuarioEstudiante->save();
+                            }
+                        }
+
+                        Student::updateOrCreate(
+                            ['codigo_sis' => $sisInt],
+                            ['usuario_id' => $usuarioEstudiante->id]
+                        );
+                    }
+
+                    if ($rolEstudiante) {
+                        $usuarioEstudiante->roles()->syncWithoutDetaching([$rolEstudiante->id => [
+                            'activo' => true,
+                            'fecha_asignacion' => now(),
+                        ]]);
+                    }
+
+                    DB::table('inscripcion')->updateOrInsert(
+                        [
+                            'usuario_id' => $usuarioEstudiante->id,
+                            'materia_grupo_id' => $materiaGrupo->id,
+                        ],
+                        [
+                            'estado_inscripcion_id' => $estadoHabilitado->id,
+                            'motivo_inhabilitacion' => null,
+                            'fecha_inscripcion' => now(),
+                            'updated_at' => now(),
+                        ]
+                    );
+                }
+            });
+
+            $successful = count($validRows);
+        } catch (\Throwable $e) {
+            $skipped += count($validRows);
+            $observations[] = "Error al persistir la nómina en base de datos: " . $e->getMessage();
+            $successful = 0;
+        }
+
+        return new ImportSummary(
+            totalProcessed: $totalProcessed,
+            successful: $successful,
+            skipped: $skipped,
+            observations: $observations,
+            isSuccessful: $successful > 0,
+            failedRows: $failedRows,
+            metadata: $extractedMetadata
+        );
     }
 
     /**
@@ -2772,6 +2937,7 @@ if (!$expulsionRegistered) {
         try {
             DB::transaction(function () use ($validRows) {
                 $now = now();
+                $defaultPasswordHash = bcrypt('password123');
 
                 $teacherEmails = array_values(array_unique(array_map(
                     fn($item) => strtolower(trim($item['rowData']['email_docente'])),
@@ -3067,11 +3233,20 @@ if (!$expulsionRegistered) {
         try {
             file_put_contents($temporaryPath, $fileData->content);
 
-            $reader = IOFactory::createReader($readerType);
-            $reader->setReadDataOnly(true);
-            $spreadsheet = $reader->load($temporaryPath);
-            $rows = $spreadsheet->getActiveSheet()->toArray(null, true, true, false);
-            $spreadsheet->disconnectWorksheets();
+            $rows = [];
+            try {
+                $reader = IOFactory::createReader($readerType);
+                $reader->setReadDataOnly(true);
+                $spreadsheet = $reader->load($temporaryPath);
+                $rows = $spreadsheet->getActiveSheet()->toArray(null, true, true, false);
+                $spreadsheet->disconnectWorksheets();
+            } catch (\Throwable $readEx) {
+                // Fallback to native zip/xml parser in environments where is_readable() is restricted
+                $rows = $this->parseXlsxNative($temporaryPath);
+                if (empty($rows)) {
+                    throw $readEx;
+                }
+            }
 
             // Se convierte la hoja a CSV en memoria para reutilizar exactamente
             // la misma detección de metadatos, validación y persistencia del CSV.
@@ -3100,6 +3275,83 @@ if (!$expulsionRegistered) {
         } finally {
             @unlink($temporaryPath);
         }
+    }
+
+    /**
+     * Fallback parser for XLSX files when PhpSpreadsheet reader is restricted.
+     *
+     * @return array<array<string>>
+     */
+    private function parseXlsxNative(string $path): array
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            return [];
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($path) !== true) {
+            return [];
+        }
+
+        $sharedStrings = [];
+        $ssXml = $zip->getFromName('xl/sharedStrings.xml');
+        if ($ssXml !== false) {
+            $xml = simplexml_load_string($ssXml);
+            if ($xml !== false && isset($xml->si)) {
+                foreach ($xml->si as $si) {
+                    if (isset($si->t)) {
+                        $sharedStrings[] = (string)$si->t;
+                    } elseif (isset($si->r)) {
+                        $text = '';
+                        foreach ($si->r as $r) {
+                            $text .= (string)$r->t;
+                        }
+                        $sharedStrings[] = $text;
+                    } else {
+                        $sharedStrings[] = '';
+                    }
+                }
+            }
+        }
+
+        $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+        $rows = [];
+        if ($sheetXml !== false) {
+            $xml = simplexml_load_string($sheetXml);
+            if ($xml !== false && isset($xml->sheetData)) {
+                foreach ($xml->sheetData->row as $row) {
+                    $rowCells = [];
+                    foreach ($row->c as $c) {
+                        $ref = (string)$c['r'];
+                        preg_match('/^([A-Z]+)/', $ref, $m);
+                        $colLetters = $m[1] ?? 'A';
+                        $colIdx = 0;
+                        for ($k = 0; $k < strlen($colLetters); $k++) {
+                            $colIdx = $colIdx * 26 + (ord($colLetters[$k]) - ord('A') + 1);
+                        }
+                        $colIdx -= 1;
+
+                        $val = (string)$c->v;
+                        $type = (string)$c['t'];
+                        if ($type === 's' && isset($sharedStrings[(int)$val])) {
+                            $val = $sharedStrings[(int)$val];
+                        } elseif ($type === 'inlineStr' && isset($c->is->t)) {
+                            $val = (string)$c->is->t;
+                        }
+                        $rowCells[$colIdx] = $val;
+                    }
+                    ksort($rowCells);
+                    $maxKey = !empty($rowCells) ? max(array_keys($rowCells)) : 0;
+                    $denseRow = [];
+                    for ($ci = 0; $ci <= $maxKey; $ci++) {
+                        $denseRow[] = $rowCells[$ci] ?? '';
+                    }
+                    $rows[] = $denseRow;
+                }
+            }
+        }
+        $zip->close();
+        return $rows;
     }
 
     /**
@@ -3234,5 +3486,3 @@ if (!$expulsionRegistered) {
         return true;
     }
 }
-
-

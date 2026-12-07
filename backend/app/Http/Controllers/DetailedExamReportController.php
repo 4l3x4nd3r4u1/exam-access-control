@@ -13,12 +13,14 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class DetailedExamReportController extends Controller
 {
     private const TIMEZONE = 'America/La_Paz';
     private const REPORT_ACTION = 'GENERAR_REPORTE_DETALLADO_EXAMEN';
+    private ?bool $hasInvitationStatusColumnCache = null;
 
     /**
      * Lista los exámenes activos que ya finalizaron y a los que el usuario tiene acceso.
@@ -55,13 +57,16 @@ class DetailedExamReportController extends Controller
             ->filter(fn(Exam $exam) => $this->isExamFinished($exam) && $this->userCanAccessExam($user, $exam))
             ->values();
 
-        $examTypes = $exams
-            ->map(fn(Exam $exam) => strtoupper(trim((string) ($exam->examType?->nombre ?? ''))))
-            ->filter()
-            ->unique()
-            ->sort()
-            ->values()
-            ->all();
+        $dbTypes = DB::table('tipo_examen')->orderBy('id')->pluck('nombre')->all();
+        $examTypes = !empty($dbTypes)
+            ? collect($dbTypes)->map(fn($t) => strtoupper(trim((string) $t)))->filter()->unique()->values()->all()
+            : [
+                'PRIMER PARCIAL',
+                'SEGUNDO PARCIAL',
+                'EXAMEN FINAL',
+                'SEGUNDA INSTANCIA',
+                'EXAMEN DE MESA',
+            ];
 
         $gestiones = $exams
             ->map(fn(Exam $exam) => trim((string) ($exam->courseGroup?->gestion ?? '')))
@@ -288,7 +293,7 @@ class DetailedExamReportController extends Controller
         $generatedAt = $details['generated_at'] ?? (string) $report->fecha;
         $fileName = $details['file_name'] ?? $this->buildReportFileName($exam);
 
-        $pdf = Pdf::loadView('reports.detailed-exam-report', [
+        $reportData = [
             'exam' => $examInfo,
             'summary' => $summary,
             'events' => $events,
@@ -296,9 +301,28 @@ class DetailedExamReportController extends Controller
             'generatedBy' => $generatedBy,
             'generatedAt' => $generatedAt,
             'reportId' => $reportId,
-        ]);
+        ];
 
-        return $pdf->download($fileName);
+        // 1. Si DomPDF está instalado en vendor, usarlo con la plantilla Blade
+        if (class_exists('Barryvdh\DomPDF\Facade\Pdf')) {
+            try {
+                /** @var \Barryvdh\DomPDF\PDF $pdf */
+                $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.detailed-exam-report', $reportData);
+                return $pdf->download($fileName);
+            } catch (\Throwable $e) {
+                // Fallback automático al generador nativo si DomPDF falla
+            }
+        }
+
+        // 2. Generador nativo PDF puro (sin dependencias externas de Composer)
+        $generator = new \App\Services\ExamReportPdfGenerator();
+        $binaryPdf = $generator->generateReportPdf($reportData);
+
+        return response($binaryPdf, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
+            'Content-Length' => strlen($binaryPdf),
+        ]);
     }
 
     private function loadExamForReport(int $examId): ?Exam
@@ -341,17 +365,46 @@ class DetailedExamReportController extends Controller
             return true;
         }
 
-        $isAssignedAssistant = $exam->relationLoaded('examRooms')
-            ? $exam->examRooms->contains(fn(ExamRoom $room) => (int) ($room->auxiliar_id ?? 0) === $userId)
-            : ExamRoom::where('examen_id', $exam->id)->where('auxiliar_id', $userId)->exists();
+        $isAssignedAssistant = ExamRoom::where('examen_id', $exam->id)
+            ->assignedToAssistant($userId)
+            ->exists();
 
         if ($isAssignedAssistant) {
             return true;
         }
 
-        return $exam->relationLoaded('invitations')
-            ? $exam->invitations->contains(fn(ExamInvitation $inv) => (int) $inv->docente_invitado_id === $userId)
-            : ExamInvitation::where('examen_id', $exam->id)->where('docente_invitado_id', $userId)->exists();
+        return $this->hasAcceptedInvitation($exam, $userId);
+    }
+
+    private function hasAcceptedInvitation(Exam $exam, int $userId): bool
+    {
+        if ($this->hasInvitationStatusColumnCache === null) {
+            $this->hasInvitationStatusColumnCache = Schema::hasColumn('examen_invitacion', 'estado');
+        }
+        $hasStatusColumn = $this->hasInvitationStatusColumnCache;
+
+        if ($exam->relationLoaded('invitations')) {
+            return $exam->invitations->contains(function (ExamInvitation $inv) use ($userId, $hasStatusColumn): bool {
+                if ((int) $inv->docente_invitado_id !== $userId) {
+                    return false;
+                }
+
+                if ($hasStatusColumn) {
+                    return strtoupper(trim((string) ($inv->estado ?? ''))) === 'ACEPTADO';
+                }
+
+                return true;
+            });
+        }
+
+        $query = ExamInvitation::where('examen_id', $exam->id)
+            ->where('docente_invitado_id', $userId);
+
+        if ($hasStatusColumn) {
+            $query->where('estado', 'ACEPTADO');
+        }
+
+        return $query->exists();
     }
 
     private function isExamFinished(Exam $exam): bool
@@ -371,14 +424,29 @@ class DetailedExamReportController extends Controller
     private function formatExamHeader(Exam $exam): array
     {
         $rooms = $exam->examRooms->map(function (ExamRoom $examRoom) {
-            return [
-                'room_id' => (string) $examRoom->aula_id,
-                'room_name' => (string) ($examRoom->room?->nombre ?? ''),
-                'assigned_capacity' => (int) ($examRoom->cupo_asignado ?? 0),
-                'assistant_id' => $examRoom->auxiliar_id !== null ? (int) $examRoom->auxiliar_id : null,
-                'assistant_name' => $examRoom->assistant?->nombre,
-            ];
-        })->values()->all();
+        $assistantIds = $examRoom->assistantAssignments()
+            ->pluck('auxiliar_id')
+            ->map(fn ($id) => (int) $id);
+
+        if ($examRoom->auxiliar_id !== null) {
+            $assistantIds->prepend((int) $examRoom->auxiliar_id);
+        }
+
+        $assistantIds = $assistantIds->unique()->values();
+
+        $assistants = User::whereIn('id', $assistantIds->all())
+            ->get(['id', 'nombre']);
+
+        return [
+            'room_id' => (string) $examRoom->aula_id,
+            'room_name' => (string) ($examRoom->room?->nombre ?? ''),
+            'assigned_capacity' => (int) ($examRoom->cupo_asignado ?? 0),
+            'assistant_id' => $examRoom->auxiliar_id !== null ? (int) $examRoom->auxiliar_id : null,
+            'assistant_name' => $examRoom->assistant?->nombre,
+            'assistant_ids' => $assistantIds->all(),
+            'assistant_names' => $assistants->pluck('nombre')->all(),
+        ];
+    })->values()->all();
 
         return [
             'exam_id' => (string) $exam->id,

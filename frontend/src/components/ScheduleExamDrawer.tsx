@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { MouseEvent } from 'react';
@@ -89,8 +90,8 @@ function getLocalTomorrow(): string {
   return `${year}-${month}-${day}`;
 }
 
-function parseTimeToMinutes(time24h: string): number {
-  if (!time24h || !time24h.includes(':')) {
+function parseTimeToMinutes(time24h?: string | null): number {
+  if (!time24h || typeof time24h !== 'string' || !time24h.includes(':')) {
     return -1;
   }
   const [hours, minutes] = time24h.split(':').map(Number);
@@ -169,10 +170,13 @@ function getInitialSchedule(): { date: string; startTime: string; endTime: strin
   };
 }
 
-function formatDateToSpanish(dateString: string): string {
-  if (!dateString) return '';
-  const [year, month, day] = dateString.split('-').map(Number);
+function formatDateToSpanish(dateString?: string | null): string {
+  if (!dateString || typeof dateString !== 'string') return '';
+  const parts = dateString.split('-').map(Number);
+  if (parts.length < 3 || parts.some(Number.isNaN)) return dateString;
+  const [year, month, day] = parts;
   const date = new Date(year, month - 1, day);
+  if (Number.isNaN(date.getTime())) return dateString;
   const formatted = date.toLocaleDateString('es-ES', {
     weekday: 'long',
     day: 'numeric',
@@ -226,10 +230,18 @@ export function ScheduleExamDrawer({
   const [manualRoomCapacity, setManualRoomCapacity] = useState('40');
   const [manualRoomError, setManualRoomError] = useState<string | null>(null);
 
-  // Auxiliar de docencia (lógica intacta)
+  // Auxiliares de docencia
   const [academicStaff, setAcademicStaff] = useState<AcademicStaffMember[]>([]);
-  const [selectedAuxiliarId, setSelectedAuxiliarId] = useState<number | null>(null);
-  const [auxiliarRoomId, setAuxiliarRoomId] = useState<string | number | null>(null);
+  const [selectedAuxiliarIds, setSelectedAuxiliarIds] = useState<number[]>([]);
+  const [auxSearch, setAuxSearch] = useState('');
+  const [isAuxDropdownOpen, setIsAuxDropdownOpen] = useState(false);
+  const auxDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Grupos propios de la misma materia
+  const [subjectGroups, setSubjectGroups] = useState<TeacherCourse[]>([]);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([
+    Number(course.course_group_id),
+  ]);
 
   // Normas generales y particulares
   const [generalRules, setGeneralRules] = useState<string[]>([]);
@@ -261,10 +273,37 @@ export function ScheduleExamDrawer({
     parseTimeToMinutes(endTime) <= parseTimeToMinutes(startTime);
   const durationLabel = formatDurationLabel(startTime, endTime);
 
-  const totalEnrolled =
-    enrolledStudents.length > 0
-      ? enrolledStudents.length
-      : course.total_enrolled ?? 0;
+  const totalEnrolled = useMemo(() => {
+    if (Array.isArray(enrolledStudents) && enrolledStudents.length > 0) {
+      return enrolledStudents.length;
+    }
+    const selectedCourses = (subjectGroups || []).filter((g) =>
+      g && selectedGroupIds.includes(Number(g.course_group_id)),
+    );
+    if (selectedCourses.length > 0) {
+      return selectedCourses.reduce(
+        (acc, g) => acc + (Number(g?.total_enrolled) || 0),
+        0,
+      );
+    }
+    return Number(course?.total_enrolled) || 0;
+  }, [enrolledStudents, subjectGroups, selectedGroupIds, course?.total_enrolled]);
+
+  // Cerrar dropdown de auxiliares al hacer clic fuera
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent | globalThis.MouseEvent) => {
+      if (
+        auxDropdownRef.current &&
+        !auxDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsAuxDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, []);
 
   // Reinicio limpio al abrir el drawer
   useEffect(() => {
@@ -288,10 +327,44 @@ export function ScheduleExamDrawer({
     setManualRoomCapacity('40');
     setManualRoomError(null);
 
-    setSelectedAuxiliarId(null);
-    setAuxiliarRoomId(null);
+    setSelectedAuxiliarIds([]);
+    setAuxSearch('');
+    setIsAuxDropdownOpen(false);
+    setSelectedGroupIds([Number(course.course_group_id)]);
 
     let isMounted = true;
+
+    // Cargar otros grupos del docente para esta misma materia
+    const teacherId = course.teacher_id ?? currentSession?.user_id;
+    if (teacherId) {
+      courseService
+        .getTeacherCourses(Number(teacherId), course.academic_term)
+        .then((courses) => {
+          if (!isMounted) return;
+          const matching = (courses || []).filter((c) => {
+            if (!c) return false;
+            const isMyOwn =
+              !c.teacher_id || Number(c.teacher_id) === Number(teacherId);
+            const courseCode = String(course?.subject_code || '').trim().toUpperCase();
+            const cCode = String(c.subject_code || '').trim().toUpperCase();
+            const matchCode = Boolean(courseCode && cCode && courseCode === cCode);
+
+            const courseName = String(course?.subject_name || '').trim().toUpperCase();
+            const cName = String(c.subject_name || '').trim().toUpperCase();
+            const matchName = Boolean(courseName && cName && courseName === cName);
+
+            const courseTerm = String(course?.academic_term || '').trim();
+            const cTerm = String(c.academic_term || '').trim();
+            const matchTerm = !courseTerm || !cTerm || cTerm === courseTerm;
+
+            return isMyOwn && (matchCode || matchName) && matchTerm;
+          });
+          setSubjectGroups(matching);
+        })
+        .catch(() => {
+          if (isMounted) setSubjectGroups([]);
+        });
+    }
 
     staffService
       .getAcademicStaff()
@@ -328,19 +401,32 @@ export function ScheduleExamDrawer({
     return () => {
       isMounted = false;
     };
-  }, [isOpen]);
+  }, [isOpen, course.course_group_id]);
 
-  // Estudiantes inscritos del grupo
+  // Estudiantes inscritos de todos los grupos seleccionados
   useEffect(() => {
-    if (!isOpen || !course.course_group_id) return;
+    if (!isOpen || selectedGroupIds.length === 0) return;
 
     let isMounted = true;
-    courseService
-      .getEnrolledStudents(String(course.course_group_id))
-      .then((students) => {
-        if (isMounted) {
-          setEnrolledStudents(students || []);
+    Promise.all(
+      selectedGroupIds.map((id) =>
+        courseService.getEnrolledStudents(String(id)).catch(() => []),
+      ),
+    )
+      .then((results) => {
+        if (!isMounted) return;
+        const merged: EnrolledStudent[] = [];
+        const seen = new Set<number>();
+        for (const list of results) {
+          if (!Array.isArray(list)) continue;
+          for (const s of list) {
+            if (s && s.userId !== undefined && !seen.has(s.userId)) {
+              seen.add(s.userId);
+              merged.push(s);
+            }
+          }
         }
+        setEnrolledStudents(merged);
       })
       .catch(() => {
         if (isMounted) setEnrolledStudents([]);
@@ -349,7 +435,7 @@ export function ScheduleExamDrawer({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, course.course_group_id]);
+  }, [isOpen, selectedGroupIds]);
 
   // Aulas disponibles según fecha, hora inicio y hora fin
   useEffect(() => {
@@ -383,38 +469,39 @@ export function ScheduleExamDrawer({
   }, [isOpen, rawDate, startTime, endTime, isEndInvalid]);
 
   const optimalSuggestion = useMemo(() => {
-    return suggestOptimalRooms(availableRooms, totalEnrolled);
+    return suggestOptimalRooms(availableRooms || [], totalEnrolled);
   }, [availableRooms, totalEnrolled]);
 
   // Sincronizar selección recomendada cuando las aulas disponibles o inscritos cambian
   useEffect(() => {
     if (!hasManuallyChangedAutoRooms || selectedAutoRoomIds.length === 0) {
-      setSelectedAutoRoomIds(optimalSuggestion.suggestedRoomIds);
+      setSelectedAutoRoomIds(optimalSuggestion?.suggestedRoomIds || []);
     } else {
       setSelectedAutoRoomIds((current) =>
         current.filter((roomId) =>
-          availableRooms.some((room) => String(room.room_id) === String(roomId)),
+          (availableRooms || []).some((room) => room && String(room.room_id) === String(roomId)),
         ),
       );
     }
   }, [
     availableRooms,
-    optimalSuggestion.suggestedRoomIds,
+    optimalSuggestion?.suggestedRoomIds,
     hasManuallyChangedAutoRooms,
   ]);
 
   const isCurrentSelectionOptimal = useMemo(() => {
+    const suggestedIds = optimalSuggestion?.suggestedRoomIds || [];
     if (
-      optimalSuggestion.suggestedRoomIds.length !== selectedAutoRoomIds.length ||
-      optimalSuggestion.suggestedRoomIds.length === 0
+      suggestedIds.length !== selectedAutoRoomIds.length ||
+      suggestedIds.length === 0
     ) {
       return false;
     }
     const currentSet = new Set(selectedAutoRoomIds.map(String));
-    return optimalSuggestion.suggestedRoomIds.every((id) =>
+    return suggestedIds.every((id) =>
       currentSet.has(String(id)),
     );
-  }, [optimalSuggestion.suggestedRoomIds, selectedAutoRoomIds]);
+  }, [optimalSuggestion?.suggestedRoomIds, selectedAutoRoomIds]);
 
   // Aulas activas según el modo del switch:
   // ON  -> solo aulas recomendadas/precargadas del sistema
@@ -495,11 +582,12 @@ export function ScheduleExamDrawer({
   ]);
 
   const distributionSummary = useMemo(() => {
-    if (roomAllocations.length === 0) return '';
+    if (!roomAllocations || roomAllocations.length === 0) return '';
     return roomAllocations
+      .filter((alloc) => alloc && alloc.room)
       .map(
         (alloc) =>
-          `${alloc.studentCount} alumnos en ${alloc.room.room_name}`,
+          `${alloc.studentCount} alumnos en ${alloc.room?.room_name || 'Aula'}`,
       )
       .join(' · ');
   }, [roomAllocations]);
@@ -520,22 +608,36 @@ export function ScheduleExamDrawer({
     );
   }, [academicStaff]);
 
+  const filteredAuxiliaries = useMemo(() => {
+    const unselected = availableAuxiliaries.filter(
+      (a) => a && !selectedAuxiliarIds.includes(a.user_id),
+    );
+    if (!auxSearch.trim()) return unselected;
+    const q = auxSearch.trim().toLowerCase();
+    return unselected.filter(
+      (a) =>
+        (a.full_name && a.full_name.toLowerCase().includes(q)) ||
+        (a.email && a.email.toLowerCase().includes(q)),
+    );
+  }, [availableAuxiliaries, selectedAuxiliarIds, auxSearch]);
 
+  const selectedAuxiliaries = useMemo(() => {
+    return availableAuxiliaries.filter((a) =>
+      selectedAuxiliarIds.includes(a.user_id),
+    );
+  }, [availableAuxiliaries, selectedAuxiliarIds]);
 
-  useEffect(() => {
-    if (selectedRooms.length > 1) {
-      const stillValid = selectedRooms.some(
-        (r) => String(r.room_id) === String(auxiliarRoomId),
-      );
-      if (!stillValid && selectedAuxiliarId) {
-        setAuxiliarRoomId(
-          selectedRooms[1]?.room_id ?? selectedRooms[0]?.room_id ?? null,
-        );
-      }
-    } else {
-      setAuxiliarRoomId(null);
-    }
-  }, [selectedRooms, auxiliarRoomId, selectedAuxiliarId]);
+  const handleAddAuxiliar = (userId: number) => {
+    setSelectedAuxiliarIds((prev) =>
+      prev.includes(userId) ? prev : [...prev, userId],
+    );
+    setAuxSearch('');
+    setIsAuxDropdownOpen(false);
+  };
+
+  const handleRemoveAuxiliar = (userId: number) => {
+    setSelectedAuxiliarIds((prev) => prev.filter((id) => id !== userId));
+  };
 
   const handleToggleAutoRooms = () => {
     setIsAutoRooms((prev) => !prev);
@@ -692,13 +794,24 @@ export function ScheduleExamDrawer({
     setParticularError(null);
 
     try {
-      const result = await examService.checkStudentEnrollment(
-        course.course_group_id,
-        sis,
-      );
+      let result: { success: boolean; data?: { user_id: number } | null } | null = null;
+      for (const gId of selectedGroupIds) {
+        try {
+          const res = await examService.checkStudentEnrollment(
+            gId,
+            sis,
+          );
+          if (res?.success && res?.data) {
+            result = res;
+            break;
+          }
+        } catch {
+          // continuar con el siguiente grupo si no se encuentra
+        }
+      }
 
-      if (!result.success || !result.data) {
-        setParticularError('El estudiante no pertenece a esta materia.');
+      if (!result || !result.success || !result.data) {
+        setParticularError('El estudiante no pertenece a los grupos seleccionados.');
         return;
       }
 
@@ -798,12 +911,11 @@ export function ScheduleExamDrawer({
     setErrorMessage(null);
 
     const roomsPayload: ScheduleExamRoomPayload[] = roomAllocations.map(
-      (allocation) => {
+      (allocation, index) => {
         const isManual = String(allocation.room.room_id).startsWith('manual-');
         const auxId =
-          selectedAuxiliarId !== null &&
-          String(allocation.room.room_id) === String(auxiliarRoomId)
-            ? selectedAuxiliarId
+          selectedAuxiliarIds.length > 0
+            ? selectedAuxiliarIds[index % selectedAuxiliarIds.length]
             : null;
 
         if (isManual) {
@@ -847,6 +959,8 @@ export function ScheduleExamDrawer({
         rule: item.rule,
         codigoSis: item.codigoSis,
       })),
+      courseGroupIds: selectedGroupIds,
+      auxiliarIds: selectedAuxiliarIds,
     };
 
     try {
@@ -896,8 +1010,16 @@ export function ScheduleExamDrawer({
             Programar Examen
           </h2>
           <p className="se-drawer-subtitle">
-            {course.subject_name} · Grupo {course.group_code} · {totalEnrolled}{' '}
-            {totalEnrolled === 1 ? 'inscrito' : 'inscritos'}
+            {course?.subject_name || 'Materia'} ·{' '}
+            {subjectGroups.length > 1
+              ? `Grupos ${subjectGroups
+                  .filter((g) =>
+                    g && selectedGroupIds.includes(Number(g.course_group_id)),
+                  )
+                  .map((g) => g.group_code)
+                  .join(', ')}`
+              : `Grupo ${course?.group_code ?? ''}`}{' '}
+            · {totalEnrolled} {totalEnrolled === 1 ? 'inscrito' : 'inscritos'}
           </p>
         </header>
 
@@ -938,6 +1060,123 @@ export function ScheduleExamDrawer({
               </select>
             </div>
           </section>
+
+          {/* TUS GRUPOS A EVALUAR (Visible únicamente si el docente tiene más de 1 grupo para esta materia) */}
+          {subjectGroups.length > 1 && (
+            <section className="se-card" aria-label="Tus Grupos a Evaluar">
+              <div className="se-card-header-row">
+                <h3 className="se-card-heading">
+                  Tus Grupos a Evaluar (Marca los que participarán):
+                </h3>
+                <span
+                  style={{
+                    fontSize: '0.78rem',
+                    color: '#16a34a',
+                    fontWeight: 600,
+                  }}
+                >
+                  ✓ {totalEnrolled} estudiantes ({selectedGroupIds.length}{' '}
+                  {selectedGroupIds.length === 1 ? 'grupo' : 'grupos'})
+                </span>
+              </div>
+              <p className="se-helper-text">
+                Selecciona qué grupos de esta materia rendirán el examen de forma
+                conjunta.
+              </p>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                {subjectGroups.map((g) => {
+                  const isChecked = selectedGroupIds.includes(
+                    Number(g.course_group_id),
+                  );
+                  return (
+                    <label
+                      key={g.course_group_id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        border: isChecked
+                          ? '1.5px solid #2563eb'
+                          : '1px solid #cbd5e1',
+                        background: isChecked ? '#eff6ff' : '#ffffff',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {
+                            setSelectedGroupIds((prev) => {
+                              const gId = Number(g.course_group_id);
+                              if (prev.includes(gId)) {
+                                if (prev.length === 1) return prev; // No permitir deseleccionar el último
+                                return prev.filter((id) => id !== gId);
+                              }
+                              return [...prev, gId];
+                            });
+                          }}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            accentColor: '#2563eb',
+                            cursor: 'pointer',
+                          }}
+                        />
+                        <div>
+                          <strong
+                            style={{
+                              fontSize: '0.9rem',
+                              color: isChecked ? '#1e40af' : '#0f172a',
+                            }}
+                          >
+                            Grupo {g.group_code}
+                          </strong>
+                          <span
+                            style={{
+                              fontSize: '0.78rem',
+                              color: '#64748b',
+                              marginLeft: '6px',
+                            }}
+                          >
+                            ({g.subject_name || course.subject_name})
+                          </span>
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: '0.76rem',
+                          fontWeight: 600,
+                          background: isChecked ? '#dbeafe' : '#f1f5f9',
+                          color: isChecked ? '#1e40af' : '#475569',
+                          padding: '3px 8px',
+                          borderRadius: '12px',
+                        }}
+                      >
+                        {g.total_enrolled ?? 0} estudiantes
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* BLOQUE 2: FECHA Y HORARIO DEFINIDO POR EL DOCENTE */}
           <section className="se-card" aria-label="Fecha y horario">
@@ -1227,10 +1466,11 @@ export function ScheduleExamDrawer({
                 ) : (
                   <div className="schedule-exam-classrooms-grid">
                     {availableRooms.map((room) => {
+                      if (!room) return null;
                       const isChecked = selectedAutoRoomIds.some(
                         (id) => String(id) === String(room.room_id),
                       );
-                      const isSuggested = optimalSuggestion.suggestedRoomIds.some(
+                      const isSuggested = (optimalSuggestion?.suggestedRoomIds || []).some(
                         (id) => String(id) === String(room.room_id),
                       );
 
@@ -1345,6 +1585,7 @@ export function ScheduleExamDrawer({
                       Aulas habilitadas manualmente:
                     </span>
                     {roomAllocations.map((alloc) => {
+                      if (!alloc || !alloc.room) return null;
                       const key = String(alloc.room.room_id);
                       const isBad =
                         alloc.room.capacity < 1 || alloc.room.capacity > 2000;
@@ -1403,102 +1644,215 @@ export function ScheduleExamDrawer({
             )}
           </section>
 
-          {/* BLOQUE: AUXILIAR DE DOCENCIA */}
-          {selectedRooms.length > 1 && (
-            <section
-              className="se-card"
-              aria-label="Asignación de Auxiliar de Docencia"
-            >
+          {/* BLOQUE: ASIGNACIÓN DE AUXILIARES DE DOCENCIA (Rotativos para todo el examen) */}
+          <section
+            className="se-card"
+            aria-label="Asignación de Auxiliares de Docencia"
+          >
+            <div className="se-card-header-row">
               <h3 className="se-card-heading">
-                Asignación de Auxiliar de Docencia
+                Asignación de Auxiliares de Docencia
               </h3>
-              <p className="se-helper-text">
-                Al haber más de un aula, puedes elegir a qué aula asistirá el
-                auxiliar de la materia para el control en puerta.
-              </p>
-
-              <div className="se-field-group">
-                <label
-                  htmlFor="schedule-exam-auxiliar-select"
-                  className="se-field-label"
-                >
-                  Auxiliar
-                </label>
-                <select
-                  id="schedule-exam-auxiliar-select"
-                  className="schedule-exam-select se-full-select"
-                  value={selectedAuxiliarId ?? ''}
-                  onChange={(e) => {
-                    const val = e.target.value ? Number(e.target.value) : null;
-                    setSelectedAuxiliarId(val);
-                    if (val && !auxiliarRoomId && selectedRooms.length > 1) {
-                      setAuxiliarRoomId(selectedRooms[1].room_id);
-                    }
+              {selectedAuxiliarIds.length > 0 && (
+                <span
+                  style={{
+                    fontSize: '0.78rem',
+                    color: '#2563eb',
+                    fontWeight: 600,
                   }}
                 >
-                  <option value="">
-                    Sin auxiliar (Docente supervisa todas las aulas)
-                  </option>
-                  {availableAuxiliaries.map((aux) => (
-                    <option key={aux.user_id} value={aux.user_id}>
-                      {aux.full_name} ({aux.email})
-                    </option>
-                  ))}
-                </select>
+                  {selectedAuxiliarIds.length}{' '}
+                  {selectedAuxiliarIds.length === 1
+                    ? 'auxiliar asignado'
+                    : 'auxiliares asignados'}
+                </span>
+              )}
+            </div>
+            <p className="se-helper-text">
+              Busca y añade los auxiliares necesarios para este examen. Podrán
+              rotar libremente entre las aulas para la supervisión y control de
+              acceso en puerta.
+            </p>
+
+            {/* Buscador de auxiliares */}
+            <div ref={auxDropdownRef} style={{ position: 'relative' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '8px',
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <input
+                    type="text"
+                    className="schedule-exam-new-rule-input"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      height: '38px',
+                      paddingLeft: '32px',
+                    }}
+                    placeholder="Buscar auxiliar por nombre o correo..."
+                    value={auxSearch}
+                    onChange={(e) => {
+                      setAuxSearch(e.target.value);
+                      setIsAuxDropdownOpen(true);
+                    }}
+                    onFocus={() => setIsAuxDropdownOpen(true)}
+                  />
+                  <span
+                    style={{
+                      position: 'absolute',
+                      left: '10px',
+                      top: '9px',
+                      color: '#94a3b8',
+                      fontSize: '0.85rem',
+                    }}
+                  >
+                    🔍
+                  </span>
+                </div>
               </div>
 
-              {selectedAuxiliarId !== null && (
-                <div className="se-field-group">
-                  <label
-                    htmlFor="schedule-exam-auxiliar-room-select"
-                    className="se-field-label"
-                  >
-                    Aula asignada al auxiliar
-                  </label>
-                  <select
-                    id="schedule-exam-auxiliar-room-select"
-                    className="schedule-exam-select se-full-select"
-                    value={auxiliarRoomId ?? ''}
-                    onChange={(e) => setAuxiliarRoomId(e.target.value)}
-                  >
-                    <option value="" disabled>
-                      Selecciona el aula...
-                    </option>
-                    {roomAllocations.map((alloc) => (
-                      <option
-                        key={alloc.room.room_id}
-                        value={alloc.room.room_id}
+              {/* Menú desplegable con resultados */}
+              {isAuxDropdownOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    left: 0,
+                    right: 0,
+                    zIndex: 25,
+                    marginTop: '4px',
+                    background: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '8px',
+                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+                    maxHeight: '190px',
+                    overflowY: 'auto',
+                  }}
+                >
+                  {filteredAuxiliaries.length > 0 ? (
+                    filteredAuxiliaries.map((aux) => (
+                      <div
+                        key={aux.user_id}
+                        onClick={() => handleAddAuxiliar(aux.user_id)}
+                        style={{
+                          padding: '8px 12px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          cursor: 'pointer',
+                          borderBottom: '1px solid #f1f5f9',
+                        }}
+                        onMouseEnter={(e) =>
+                          (e.currentTarget.style.background = '#f8fafc')
+                        }
+                        onMouseLeave={(e) =>
+                          (e.currentTarget.style.background = 'transparent')
+                        }
                       >
-                        {alloc.room.room_name} ({alloc.studentCount} alumnos)
-                      </option>
-                    ))}
-                  </select>
+                        <div>
+                          <strong
+                            style={{ fontSize: '0.86rem', color: '#0f172a' }}
+                          >
+                            {aux.full_name}
+                          </strong>
+                          <div
+                            style={{ fontSize: '0.75rem', color: '#64748b' }}
+                          >
+                            {aux.email}
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '0.78rem',
+                            color: '#2563eb',
+                            fontWeight: 600,
+                          }}
+                        >
+                          + Añadir
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        fontSize: '0.82rem',
+                        color: '#64748b',
+                      }}
+                    >
+                      {availableAuxiliaries.length === 0
+                        ? 'No hay auxiliares registrados en el sistema.'
+                        : 'No se encontraron más auxiliares coincidentes.'}
+                    </div>
+                  )}
                 </div>
               )}
+            </div>
 
-              {selectedAuxiliarId !== null && auxiliarRoomId && (
-                <div className="se-info-banner">
-                  <strong>Supervisión:</strong> El auxiliar{' '}
-                  <strong>
-                    {
-                      availableAuxiliaries.find(
-                        (a) => a.user_id === selectedAuxiliarId,
-                      )?.full_name
-                    }
-                  </strong>{' '}
-                  estará a cargo de{' '}
-                  <strong>
-                    {
-                      selectedRooms.find(
-                        (r) => String(r.room_id) === String(auxiliarRoomId),
-                      )?.room_name
-                    }
-                  </strong>
-                  . Las demás aulas estarán a cargo del docente titular.
-                </div>
-              )}
-            </section>
-          )}
+            {/* Chips de auxiliares asignados */}
+            {selectedAuxiliaries.length > 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  marginTop: '4px',
+                }}
+              >
+                {selectedAuxiliaries.map((aux) => (
+                  <div
+                    key={aux.user_id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '5px 12px',
+                      borderRadius: '20px',
+                      background: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      fontSize: '0.82rem',
+                      color: '#1e40af',
+                      fontWeight: 500,
+                    }}
+                  >
+                    <span>👤 {aux.full_name}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveAuxiliar(aux.user_id)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#3b82f6',
+                        cursor: 'pointer',
+                        fontSize: '1.1rem',
+                        lineHeight: 1,
+                        padding: 0,
+                        marginLeft: '2px',
+                      }}
+                      title={`Quitar ${aux.full_name}`}
+                      aria-label={`Quitar ${aux.full_name}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  fontSize: '0.8rem',
+                  color: '#64748b',
+                  fontStyle: 'italic',
+                }}
+              >
+                Sin auxiliares asignados (el docente supervisará las aulas).
+              </div>
+            )}
+          </section>
 
 
 
@@ -1776,8 +2130,21 @@ export function ScheduleExamDrawer({
             </p>
             <div className="confirm-modal-summary-box">
               <div>
-                <strong>Materia:</strong> {course.subject_name} (Grupo{' '}
-                {course.group_code})
+                <strong>Materia:</strong> {course?.subject_name ?? ''}{' '}
+                {subjectGroups.length > 1 ? (
+                  <span>
+                    (Grupos:{' '}
+                    {subjectGroups
+                      .filter((g) =>
+                        g && selectedGroupIds.includes(Number(g.course_group_id)),
+                      )
+                      .map((g) => g.group_code)
+                      .join(', ')}
+                    )
+                  </span>
+                ) : (
+                  <span>(Grupo {course?.group_code ?? ''})</span>
+                )}
               </div>
               <div>
                 <strong>Evaluación:</strong>{' '}
@@ -1791,36 +2158,34 @@ export function ScheduleExamDrawer({
                 {formatTime12h(endTime)} ({durationLabel})
               </div>
               <div>
-                <strong>Aulas y Supervisión:</strong>
+                <strong>Aulas:</strong>
                 <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
-                  {roomAllocations.map((alloc) => {
-                    const isAuxRoom =
-                      selectedAuxiliarId !== null &&
-                      String(alloc.room.room_id) === String(auxiliarRoomId);
-                    const auxName = availableAuxiliaries.find(
-                      (a) => a.user_id === selectedAuxiliarId,
-                    )?.full_name;
-                    return (
-                      <li
-                        key={alloc.room.room_id}
-                        style={{ marginBottom: '2px' }}
-                      >
-                        <strong>{alloc.room.room_name}</strong>:{' '}
-                        {alloc.studentCount} estudiantes (cupo:{' '}
-                        {alloc.effectiveCapacity}) —{' '}
-                        {isAuxRoom ? (
-                          <span style={{ color: '#2563eb', fontWeight: 600 }}>
-                            Auxiliar: {auxName}
-                          </span>
-                        ) : (
-                          <span style={{ color: '#059669', fontWeight: 600 }}>
-                            Docente Titular
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
+                  {roomAllocations.map((alloc) => (
+                    <li
+                      key={alloc.room.room_id}
+                      style={{ marginBottom: '2px' }}
+                    >
+                      <strong>{alloc.room.room_name}</strong>:{' '}
+                      {alloc.studentCount} estudiantes (cupo:{' '}
+                      {alloc.effectiveCapacity})
+                    </li>
+                  ))}
                 </ul>
+              </div>
+              <div>
+                <strong>Supervisión de Auxiliares:</strong>{' '}
+                {selectedAuxiliaries.length > 0 ? (
+                  <span>
+                    {selectedAuxiliaries.map((a) => a.full_name).join(', ')}{' '}
+                    <span style={{ color: '#2563eb', fontSize: '0.85em' }}>
+                      (rotación en todas las aulas)
+                    </span>
+                  </span>
+                ) : (
+                  <span style={{ color: '#059669' }}>
+                    Docente titular supervisa
+                  </span>
+                )}
               </div>
               <div>
                 <strong>Estudiantes:</strong> {totalEnrolled} asignados

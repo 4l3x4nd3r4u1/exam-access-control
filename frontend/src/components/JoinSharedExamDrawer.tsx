@@ -3,6 +3,7 @@ import { BottomDrawer } from './BottomDrawer';
 import { courseService } from '../services/courseService';
 import { sharedExamService } from '../services/sharedExamService';
 import { formatExamType, formatTime } from '../utils/examFormat';
+import { getExamStatus } from '../utils/examStatus';
 import type { TeacherCourse } from '../types/course';
 import type { AvailableRoom } from '../types/exam';
 import type { SharedExamItem } from '../types/sharedExam';
@@ -167,7 +168,7 @@ export function JoinSharedExamDrawer({
   const totalAssignedCapacity = hostRemaining + totalExtraCapacity;
   const missingCapacity = Math.max(0, enrolledCount - totalAssignedCapacity);
 
-  const areAllGroupsSaved = useMemo(() => {
+  const areAllGroupsSavedInDatabase = useMemo(() => {
     if (invitation?.status !== 'ACEPTADO') return false;
     if (isHostTeacher) return true;
     if (teacherCourses.length === 0) return false;
@@ -175,10 +176,27 @@ export function JoinSharedExamDrawer({
     if (assignedIds.length === 0 && invitation.invited_group?.course_group_id) {
       assignedIds.push(Number(invitation.invited_group.course_group_id));
     }
-    const allInAssigned = teacherCourses.every((c) => assignedIds.includes(Number(c.course_group_id)));
-    const allSelectedAndCovered = teacherCourses.every((c) => selectedCourseGroupIds.includes(Number(c.course_group_id))) && missingCapacity === 0 && extraRooms.length > 0;
-    return allInAssigned || allSelectedAndCovered;
-  }, [invitation, teacherCourses, selectedCourseGroupIds, missingCapacity, extraRooms.length, isHostTeacher]);
+    return teacherCourses.every((c) => assignedIds.includes(Number(c.course_group_id)));
+  }, [invitation, teacherCourses, isHostTeacher]);
+
+  const isExamFinished = useMemo(() => {
+    if (!invitation?.exam?.date) return false;
+    return (
+      getExamStatus({
+        date: invitation.exam.date,
+        start_time: invitation.exam.start_time || '00:00:00',
+        end_time: invitation.exam.end_time || '23:59:59',
+      }) === 'FINALIZADO'
+    );
+  }, [invitation?.exam]);
+
+  const isReadOnly = isHostTeacher || areAllGroupsSavedInDatabase || isExamFinished;
+
+  const areAllGroupsSelected = useMemo(() => {
+    if (isHostTeacher) return true;
+    if (teacherCourses.length === 0) return false;
+    return teacherCourses.every((c) => selectedCourseGroupIds.includes(Number(c.course_group_id)));
+  }, [teacherCourses, selectedCourseGroupIds, isHostTeacher]);
 
   const selectableRooms = useMemo(() => {
     const alreadyChosenIds = new Set(extraRooms.map((r) => String(r.room_id)));
@@ -377,7 +395,33 @@ export function JoinSharedExamDrawer({
         )}
 
         <div className="se-sections-stack" style={{ padding: '0 0 12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {areAllGroupsSaved ? (
+          {isExamFinished && (
+            <div
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+                color: '#334155',
+                padding: '12px 14px',
+                borderRadius: '8px',
+                fontSize: '0.84rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+              }}
+            >
+              <span style={{ fontSize: '1.25rem' }}>🔒</span>
+              <div>
+                <strong style={{ display: 'block', color: '#0f172a', marginBottom: '2px', fontSize: '0.9rem' }}>
+                  Examen finalizado (Solo lectura)
+                </strong>
+                <span>
+                  Este examen ya concluyó. La distribución de estudiantes y aulas no puede ser modificada.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {isHostTeacher || areAllGroupsSelected ? (
             <div
               style={{
                 background: '#f0fdf4',
@@ -394,12 +438,12 @@ export function JoinSharedExamDrawer({
               <span style={{ fontSize: '1.25rem' }}>✓</span>
               <div>
                 <strong style={{ display: 'block', color: '#15803d', marginBottom: '2px', fontSize: '0.9rem' }}>
-                  {isHostTeacher ? 'Examen consolidado y coordinado entre docentes' : 'Todos tus grupos han sido agregados'}
+                  {isHostTeacher ? 'Examen consolidado y coordinado entre docentes' : 'Todos tus grupos han sido seleccionados'}
                 </strong>
                 <span>
                   {isHostTeacher
                     ? 'Todos los grupos participantes y las aulas asignadas se encuentran coordinados y consolidados.'
-                    : 'Todos los grupos disponibles para esta materia ya forman parte de este examen compartido.'}
+                    : 'Todos los grupos disponibles para esta materia están seleccionados para este examen compartido.'}
                 </span>
               </div>
             </div>
@@ -456,7 +500,7 @@ export function JoinSharedExamDrawer({
                             borderRadius: '6px',
                             border: isChecked ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
                             background: isChecked ? '#eff6ff' : '#ffffff',
-                            cursor: areAllGroupsSaved ? 'default' : 'pointer',
+                            cursor: isReadOnly ? 'default' : 'pointer',
                             transition: 'all 0.15s ease',
                           }}
                         >
@@ -465,8 +509,8 @@ export function JoinSharedExamDrawer({
                               type="checkbox"
                               checked={isChecked}
                               onChange={() => handleToggleGroup(Number(c.course_group_id))}
-                              disabled={areAllGroupsSaved || isLoadingData || isSubmitting}
-                              style={{ width: '16px', height: '16px', cursor: areAllGroupsSaved ? 'default' : 'pointer', accentColor: '#2563eb' }}
+                              disabled={isReadOnly || isLoadingData || isSubmitting}
+                              style={{ width: '16px', height: '16px', cursor: isReadOnly ? 'default' : 'pointer', accentColor: '#2563eb' }}
                             />
                             <div>
                               <strong style={{ fontSize: '0.9rem', color: isChecked ? '#1e40af' : '#0f172a' }}>
@@ -666,7 +710,7 @@ export function JoinSharedExamDrawer({
                               )}
                               <span style={{ color: '#64748b', marginLeft: '8px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                 Cupo:
-                                {!areAllGroupsSaved ? (
+                                {!isReadOnly ? (
                                   <>
                                     <input
                                       type="number"
@@ -700,7 +744,7 @@ export function JoinSharedExamDrawer({
                                 )}
                               </span>
                             </div>
-                            {!areAllGroupsSaved && (
+                            {!isReadOnly && (
                               <button
                                 type="button"
                                 onClick={() => handleRemoveExtraRoom(idx)}
@@ -724,7 +768,7 @@ export function JoinSharedExamDrawer({
                   )}
 
                   {/* FORMULARIO COMPACTO PARA AÑADIR AULA */}
-                  {!areAllGroupsSaved && (
+                  {!isReadOnly && (
                     <div style={{ background: '#f8fafc', padding: '10px', borderRadius: '6px', border: '1px dashed #cbd5e1' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                         <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#334155' }}>
@@ -837,7 +881,7 @@ export function JoinSharedExamDrawer({
 
         {/* ACCIONES DEL DRAWER STICKY AL FONDO */}
         <div className="schedule-exam-actions se-sticky-actions">
-          {areAllGroupsSaved ? (
+          {isReadOnly ? (
             <button
               type="button"
               className="schedule-exam-submit-btn"

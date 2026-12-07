@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { CourseGroupInfo } from '../components/CourseGroupInfo';
 import { examService } from '../services/examService';
 import { formatExamType, formatTime } from '../utils/examFormat';
+import { getExamStatus } from '../utils/examStatus';
 import type { CourseGroup } from '../types/course';
 import type { ScheduledExam } from '../types/exam';
 
@@ -30,7 +31,13 @@ export function ScheduledExamsView({
     examService
       .getScheduledExams(courseGroup.course_group_id)
       .then((items) => {
-        if (isMounted) setExams(items);
+        if (isMounted) {
+          setExams(
+            (items || []).filter(
+              (exam) => getExamStatus(exam) !== 'FINALIZADO',
+            ),
+          );
+        }
       })
       .catch((requestError: unknown) => {
         if (isMounted) {

@@ -10,7 +10,6 @@ export interface ConfirmModalProps {
   isLoading?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
-  closeOnBackdrop?: boolean;
 }
 
 export function ConfirmModal({
@@ -21,7 +20,6 @@ export function ConfirmModal({
   cancelLabel = 'Cancelar',
   isDangerous = false,
   isLoading = false,
-  closeOnBackdrop = true,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
@@ -31,7 +29,7 @@ export function ConfirmModal({
     <div
       className="confirm-modal-overlay"
       role="presentation"
-      onMouseDown={closeOnBackdrop && !isLoading ? onCancel : undefined}
+      onMouseDown={onCancel}
     >
       <div
         className="confirm-modal-box"
