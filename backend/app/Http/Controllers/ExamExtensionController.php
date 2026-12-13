@@ -13,7 +13,6 @@ use Illuminate\Validation\Rule;
 
 class ExamExtensionController extends Controller
 {
-    private const TIMEZONE = 'America/La_Paz';
     private const WARNING_MINUTES = 10;
 
     public function timer(int $examId): JsonResponse
@@ -74,7 +73,7 @@ class ExamExtensionController extends Controller
                 return ['type' => 'not_found'];
             }
 
-            if (!$this->isExamTeacher($exam, (int) $user->id)) {
+            if (!$exam->isControlTeacher((int) $user->id)) {
                 return ['type' => 'forbidden_teacher'];
             }
 
@@ -106,8 +105,8 @@ class ExamExtensionController extends Controller
                 ];
             }
 
-            [$start, $end] = $this->examTimes($exam);
-            $now = CarbonImmutable::now(self::TIMEZONE);
+            [$start, $end] = $exam->controlPointWindow();
+            $now = CarbonImmutable::now(Exam::TIMEZONE);
 
             if ($now->lessThan($start)) {
                 return [
@@ -179,7 +178,7 @@ class ExamExtensionController extends Controller
         if ($result['type'] === 'forbidden_teacher') {
             return response()->json([
                 'success' => false,
-                'message' => 'Solo el docente responsable puede extender el examen.',
+                'message' => 'Solo el docente titular o un docente con invitación aceptada puede extender el examen.',
             ], 403);
         }
 
@@ -204,7 +203,7 @@ class ExamExtensionController extends Controller
                 'minutes' => (int) $result['extension']->minutos,
                 'end_at' => $result['extension']->hora_fin_nueva
                     ->copy()
-                    ->setTimezone(self::TIMEZONE)
+                    ->setTimezone(Exam::TIMEZONE)
                     ->toIso8601String(),
                 'extension_id' => (int) $result['extension']->id,
             ],
@@ -214,11 +213,11 @@ class ExamExtensionController extends Controller
 
     private function timerData(Exam $exam, int $userId): array
     {
-        [, $end] = $this->examTimes($exam);
-        $now = CarbonImmutable::now(self::TIMEZONE);
+        [, $end] = $exam->controlPointWindow();
+        $now = CarbonImmutable::now(Exam::TIMEZONE);
         $remainingSeconds = max(0, $end->getTimestamp() - $now->getTimestamp());
         $extension = $exam->extension;
-        $isTeacher = $this->isExamTeacher($exam, $userId);
+        $isTeacher = $exam->isControlTeacher($userId);
         $hasActiveSession = ExamControlPointSession::query()
             ->where('examen_id', $exam->id)
             ->where('usuario_id', $userId)
@@ -244,45 +243,18 @@ class ExamExtensionController extends Controller
                     'minutes' => (int) $extension->minutos,
                     'end_at' => $extension->hora_fin_nueva
                         ->copy()
-                        ->setTimezone(self::TIMEZONE)
+                        ->setTimezone(Exam::TIMEZONE)
                         ->toIso8601String(),
                 ],
         ];
     }
 
-    private function examTimes(Exam $exam): array
-    {
-        $date = $exam->fecha instanceof \DateTimeInterface
-            ? $exam->fecha->format('Y-m-d')
-            : (string) $exam->fecha;
-
-        $start = CarbonImmutable::parse(
-            $date . ' ' . $exam->hora_inicio,
-            self::TIMEZONE,
-        );
-        $end = CarbonImmutable::parse(
-            $date . ' ' . $exam->hora_fin,
-            self::TIMEZONE,
-        );
-
-        if ($end->lessThanOrEqualTo($start)) {
-            $end = $end->addDay();
-        }
-
-        return [$start, $end];
-    }
-
     private function userCanOperateExam(Exam $exam, int $userId): bool
     {
-        return $this->isExamTeacher($exam, $userId)
+        return $exam->isControlTeacher($userId)
             || ExamControlPointSession::query()
                 ->where('examen_id', $exam->id)
                 ->where('usuario_id', $userId)
                 ->exists();
-    }
-
-    private function isExamTeacher(Exam $exam, int $userId): bool
-    {
-        return (int) ($exam->courseGroup?->docente_id ?? 0) === $userId;
     }
 }

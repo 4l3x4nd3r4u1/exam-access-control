@@ -6,8 +6,15 @@ use App\Mail\ExamTeacherInvitationMail;
 use App\Models\Course;
 use App\Models\CourseGroup;
 use App\Models\Exam;
+use App\Models\ExamRoom;
+use App\Models\ExamStudent;
+use App\Models\ExamStudentStatus;
 use App\Models\ExamType;
+use App\Models\Room;
+use App\Models\Student;
+use App\Models\StudentCourseEnrollment;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
 use PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth;
@@ -148,6 +155,93 @@ class ExamInvitationTest extends TestCase
             ->assertJsonValidationErrors('invitedTeacherId');
 
         Mail::assertSentCount(1);
+    }
+
+    public function test_accepted_invitee_has_teacher_access_at_start_and_both_can_register_the_other_group(): void
+    {
+        Mail::fake();
+        $this->exam->update(['hora_inicio' => '15:00:00', 'hora_fin' => '16:00:00']);
+        $start = CarbonImmutable::parse($this->exam->fecha->format('Y-m-d').' 15:00:00', 'America/La_Paz');
+        $this->travelTo($start->subSecond());
+
+        $room = Room::create(['nombre' => 'Aula de examen compartido', 'capacidad' => 30]);
+        ExamRoom::create([
+            'examen_id' => $this->exam->id,
+            'aula_id' => $room->id,
+            'cupo_asignado' => 30,
+        ]);
+        $guestGroup = CourseGroup::create([
+            'materia_id' => $this->courseGroup->materia_id,
+            'grupo' => 'INV-2',
+            'gestion' => $this->courseGroup->gestion,
+            'docente_id' => $this->invitee->id,
+            'activo' => true,
+        ]);
+        $hostStudent = $this->enrollStudent($this->courseGroup, 99001231);
+        $guestStudent = $this->enrollStudent($guestGroup, 99001232);
+        ExamStudent::create([
+            'examen_id' => $this->exam->id,
+            'usuario_id' => $hostStudent->usuario_id,
+            'aula_id' => $room->id,
+            'estado_id' => ExamStudentStatus::where('nombre', 'AUSENTE')->value('id'),
+        ]);
+
+        $base = "/api/exams/{$this->exam->id}";
+        $claim = "{$base}/control-points/{$room->id}/claim";
+        $hostHeaders = $this->headersFor($this->owner);
+        $guestHeaders = $this->headersFor($this->invitee);
+        $invitationId = $this->withHeaders($hostHeaders)->postJson("{$base}/invitations", [
+            'invitedTeacherId' => $this->invitee->id,
+            'message' => 'Colabora en el punto de control.',
+        ])->assertCreated()->json('data.invitation_id');
+
+        $this->withHeaders($guestHeaders)->getJson('/api/exams')
+            ->assertOk()
+            ->assertJsonPath('data.0.can_interact', false);
+        $this->postJson($claim)->assertForbidden();
+        $this->postJson("/api/shared-exams/invitations/{$invitationId}/accept", [
+            'course_group_id' => $guestGroup->id,
+        ])->assertOk();
+
+        $this->getJson('/api/exams')->assertOk()
+            ->assertJsonPath('server_now', $start->subSecond()->toISOString())
+            ->assertJsonPath('data.0.starts_at', $start->toIso8601String())
+            ->assertJsonPath('data.0.rooms.0.can_interact', true)
+            ->assertJsonPath('data.0.student_group_ids', [$this->courseGroup->id, $guestGroup->id]);
+        $this->postJson($claim)->assertUnprocessable();
+        $this->travelTo($start);
+        $this->postJson($claim)->assertCreated();
+
+        foreach ([[$guestHeaders, $hostStudent], [$hostHeaders, $guestStudent]] as [$headers, $student]) {
+            $this->withHeaders($headers)->postJson('/api/exam-access/check', [
+                'identifier' => (string) $student->codigo_sis,
+                'exam_id' => $this->exam->id,
+                'room_id' => $room->id,
+            ])->assertOk()->assertJsonPath('data.access.result', 'HABILITADO');
+        }
+
+        $this->withHeaders($guestHeaders)->postJson('/api/exam-access/during-exam/check', [
+            'identifier' => (string) $guestStudent->codigo_sis,
+            'exam_id' => $this->exam->id,
+        ])->assertOk()->assertJsonPath('data.exam_student.result', 'PRESENTE');
+        $this->travelTo($start->addMinutes(50));
+        $this->getJson("{$base}/control-point-timer")->assertOk()->assertJsonPath('data.can_extend', true);
+        $this->postJson("{$base}/extend", ['minutes' => 5])->assertCreated();
+    }
+
+    private function enrollStudent(CourseGroup $group, int $sis): Student
+    {
+        $user = User::create([
+            'nombre' => "Estudiante {$sis}",
+            'email' => "{$sis}@umss.edu.bo",
+            'contrasena' => bcrypt('password123'),
+            'activo' => true,
+            'email_id' => $this->owner->email_id,
+        ]);
+        $student = Student::create(['codigo_sis' => $sis, 'usuario_id' => $user->id]);
+        StudentCourseEnrollment::create(['usuario_id' => $user->id, 'materia_grupo_id' => $group->id]);
+
+        return $student;
     }
 
     public function test_teacher_cannot_invite_to_an_exam_they_do_not_manage(): void

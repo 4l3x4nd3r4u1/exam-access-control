@@ -71,8 +71,9 @@ class ExamController extends Controller
         return response()->json([
             'success' => true,
             'data' => array_map(fn(AllExamSummary $exam) => $exam->toArray(), $exams),
+            'server_now' => \Carbon\CarbonImmutable::now()->toISOString(),
             'message' => 'Exámenes obtenidos exitosamente.',
-        ], 200);
+        ], 200)->header('Cache-Control', 'no-store');
     }
 
     /**

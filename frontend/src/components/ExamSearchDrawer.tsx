@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { BottomDrawer } from './BottomDrawer';
 import { examAccessService } from '../services/examAccessService';
@@ -51,6 +51,8 @@ function ExamSearchContent({
   onSelect,
 }: Omit<ExamSearchDrawerProps, 'isOpen'>) {
   const [exams, setExams] = useState<ControlExam[]>([]);
+  const [serverNow, setServerNow] = useState<number | null>(null);
+  const serverClock = useRef<{ time: number; receivedAt: number } | null>(null);
   const [selectedExam, setSelectedExam] = useState<ControlExam | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,9 +74,15 @@ function ExamSearchContent({
 
       examAccessService
         .getExams()
-        .then((items) => {
+        .then(({ data: items, server_now }) => {
           if (!isMounted) return;
 
+          const time = Date.parse(server_now);
+          if (!Number.isFinite(time)) {
+            throw new Error('No se pudo sincronizar la hora del servidor.');
+          }
+          serverClock.current = { time, receivedAt: performance.now() };
+          setServerNow(time);
           setExams(items);
           setSelectedExam((current) => {
             if (!current) return current;
@@ -113,15 +121,36 @@ function ExamSearchContent({
     };
   }, []);
 
+  useEffect(() => {
+    const clock = serverClock.current;
+    if (serverNow === null || !clock) return;
+
+    const nextChange = exams.reduce((next, exam) => {
+      const start = Date.parse(exam.starts_at ?? '');
+      const end = Date.parse(exam.ends_at ?? '');
+      if (start > serverNow && start < next) next = start;
+      if (end > serverNow && end < next) next = end;
+      return next;
+    }, Infinity);
+    if (!Number.isFinite(nextChange)) return;
+
+    const elapsed = () => performance.now() - clock.receivedAt;
+    const remaining = nextChange - (clock.time + elapsed());
+    const timeout = window.setTimeout(() => {
+      setServerNow(clock.time + elapsed());
+    }, Math.min(Math.max(1, Math.ceil(remaining)), 2_147_483_647));
+    return () => window.clearTimeout(timeout);
+  }, [exams, serverNow]);
+
   const rows = useMemo(
     () =>
       exams.map((exam) => ({
         exam,
-        status: getExamStatus(exam),
+        status: getExamStatus(exam, new Date(serverNow ?? 0)),
         canInteract:
           exam.can_interact ?? exam.rooms.some((item) => item.can_interact),
       })),
-    [exams],
+    [exams, serverNow],
   );
 
   const years = useMemo(
@@ -186,7 +215,7 @@ function ExamSearchContent({
   };
 
   if (selectedExam) {
-    const selectedStatus = getExamStatus(selectedExam);
+    const selectedStatus = getExamStatus(selectedExam, new Date(serverNow ?? 0));
     const canSelectRoom =
       selectedStatus === 'EN_CURSO' &&
       (selectedExam.can_interact ??

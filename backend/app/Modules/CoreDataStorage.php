@@ -668,6 +668,7 @@ class CoreDataStorage
                 'examType',
                 'rules',
                 'examRooms.room',
+                'acceptedInvitations',
                 'controlPointSessions' => fn($query) => $query
                     ->where('activo', true)
                     ->with('user'),
@@ -677,9 +678,8 @@ class CoreDataStorage
             ->orderBy('hora_inicio', 'asc')
             ->get()
             ->map(function (Exam $exam) use ($authenticatedUserId) {
-                $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-                $isExamAssistant = ExamRoom::where('examen_id', $exam->id)->assignedToAssistant($authenticatedUserId)->exists();
-                $canInteract = $isExamTeacher || $isExamAssistant;
+                $canInteract = $exam->canOperateControlPoint($authenticatedUserId);
+                [$start, $end] = $exam->controlPointWindow();
                 $activeSessions = $exam->controlPointSessions->groupBy('aula_id');
 
                 $rooms = $exam->examRooms
@@ -736,6 +736,9 @@ class CoreDataStorage
                         ->values()
                         ->all(),
                     canInteract: $canInteract,
+                    startsAt: $start->toIso8601String(),
+                    endsAt: $end->toIso8601String(),
+                    studentGroupIds: $canInteract ? $exam->participatingGroupIds() : [],
                 );
             })
             ->all();
@@ -861,21 +864,13 @@ class CoreDataStorage
             ->where('usuario_id', $student->usuario_id)
             ->first();
 
-        if ($examStudent !== null) {
-            $authenticatedUserId = (int) auth()->id();
-            $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-            $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-                ->assignedToAssistant($authenticatedUserId)
-                ->exists();
-
-            if (!$isExamTeacher && !$isAssignedAssistant) {
-                return new ExamAccessResult(
-                    isSuccessful: false,
-                    data: [],
-                    message: 'No tiene permiso para validar el ingreso en este examen.',
-                    httpStatus: 403,
-                );
-            }
+        if (!$exam->canOperateControlPoint((int) auth()->id())) {
+            return new ExamAccessResult(
+                isSuccessful: false,
+                data: [],
+                message: 'No tiene permiso para validar el ingreso en este examen.',
+                httpStatus: 403,
+            );
         }
 
         // An exceptional entry or a previous normal entry takes precedence
@@ -904,10 +899,7 @@ class CoreDataStorage
             );
         }
 
-        $enrollment = StudentCourseEnrollment::with('enrollmentStatus')
-            ->where('usuario_id', $student->usuario_id)
-            ->where('materia_grupo_id', $exam->materia_grupo_id)
-            ->first();
+        $enrollment = $this->findExamEnrollment($exam, (int) $student->usuario_id);
 
         if ($enrollment === null) {
             return new ExamAccessResult(
@@ -1105,6 +1097,19 @@ class CoreDataStorage
         );
     }
 
+    private function findExamEnrollment(Exam $exam, int $studentId): ?StudentCourseEnrollment
+    {
+        $enrollments = StudentCourseEnrollment::with('enrollmentStatus')
+            ->where('usuario_id', $studentId)
+            ->whereIn('materia_grupo_id', $exam->participatingGroupIds())
+            ->orderBy('materia_grupo_id')
+            ->get();
+
+        return $enrollments->first(fn (StudentCourseEnrollment $enrollment) =>
+            $enrollment->enrollmentStatus?->nombre === 'HABILITADO',
+        ) ?? $enrollments->first();
+    }
+
     private function findStudentBySisOrCi(string $identifier): ?Student
     {
         $students = collect();
@@ -1193,10 +1198,17 @@ class CoreDataStorage
             );
         }
 
-        $enrollment = StudentCourseEnrollment::with('enrollmentStatus')
-            ->where('usuario_id', $student->usuario_id)
-            ->where('materia_grupo_id', $exam->materia_grupo_id)
-            ->first();
+        $authenticatedUserId = (int) auth()->id();
+        if (!$exam->canOperateControlPoint($authenticatedUserId)) {
+            return new ExamStudentObservationResult(
+                isSuccessful: false,
+                data: [],
+                message: 'No tiene permiso para registrar observaciones en este examen.',
+                httpStatus: 403,
+            );
+        }
+
+        $enrollment = $this->findExamEnrollment($exam, (int) $student->usuario_id);
 
         if ($enrollment === null) {
             return new ExamStudentObservationResult(
@@ -1229,21 +1241,6 @@ class CoreDataStorage
                 data: [],
                 message: 'El estudiante no figura en el examen.',
                 httpStatus: 404,
-            );
-        }
-
-        $authenticatedUserId = (int) auth()->id();
-        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->assignedToAssistant($authenticatedUserId)
-            ->exists();
-
-        if (!$isExamTeacher && !$isAssignedAssistant) {
-            return new ExamStudentObservationResult(
-                isSuccessful: false,
-                data: [],
-                message: 'No tiene permiso para registrar observaciones en este examen.',
-                httpStatus: 403,
             );
         }
 
@@ -1305,10 +1302,17 @@ class CoreDataStorage
             );
         }
 
-        $enrollment = StudentCourseEnrollment::with('enrollmentStatus')
-            ->where('usuario_id', $student->usuario_id)
-            ->where('materia_grupo_id', $exam->materia_grupo_id)
-            ->first();
+        $authenticatedUserId = (int) auth()->id();
+        if (!$exam->canOperateControlPoint($authenticatedUserId)) {
+            return new ExceptionalEntryResult(
+                isSuccessful: false,
+                data: [],
+                message: 'No tiene permiso para registrar un ingreso excepcional en este examen.',
+                httpStatus: 403,
+            );
+        }
+
+        $enrollment = $this->findExamEnrollment($exam, (int) $student->usuario_id);
 
         if ($enrollment === null) {
             return new ExceptionalEntryResult(
@@ -1340,21 +1344,6 @@ class CoreDataStorage
                 data: [],
                 message: 'El estudiante no figura en el examen.',
                 httpStatus: 404,
-            );
-        }
-
-        $authenticatedUserId = (int) auth()->id();
-        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->assignedToAssistant($authenticatedUserId)
-            ->exists();
-
-        if (!$isExamTeacher && !$isAssignedAssistant) {
-            return new ExceptionalEntryResult(
-                isSuccessful: false,
-                data: [],
-                message: 'No tiene permiso para registrar un ingreso excepcional en este examen.',
-                httpStatus: 403,
             );
         }
 
@@ -1472,12 +1461,7 @@ class CoreDataStorage
         }
 
         $authenticatedUserId = (int) auth()->id();
-        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->assignedToAssistant($authenticatedUserId)
-            ->exists();
-
-        if (!$isExamTeacher && !$isAssignedAssistant) {
+        if (!$exam->canOperateControlPoint($authenticatedUserId)) {
             return new ExamStudentExpulsionResult(
                 isSuccessful: false,
                 data: [],
@@ -1588,12 +1572,7 @@ class CoreDataStorage
             ->first();
 
         $authenticatedUserId = (int) auth()->id();
-        $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0) === $authenticatedUserId;
-        $isAssignedAssistant = ExamRoom::where('examen_id', $examId)
-            ->assignedToAssistant($authenticatedUserId)
-            ->exists();
-
-        if (!$isExamTeacher && !$isAssignedAssistant) {
+        if (!$exam->canOperateControlPoint($authenticatedUserId)) {
             return new DuringExamResult(
                 isSuccessful: false,
                 data: [],
