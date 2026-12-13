@@ -9,7 +9,7 @@ import {
   formatCheckInTime,
   formatExamType,
 } from '../utils/examFormat';
-import { EXAM_STATUS_LABEL, getExamStatus } from '../utils/examStatus';
+import { EXAM_STATUS_LABEL } from '../utils/examStatus';
 import { normalizeText } from '../utils/searchHelper';
 import type { EnrolledStudent } from '../types/course';
 import type {
@@ -163,13 +163,13 @@ export function ExamAccessControlView({
     const serverNowMs = Date.parse(data.server_now);
     const endAtMs = Date.parse(data.end_at);
     const deadlineMs = Number.isNaN(serverNowMs) || Number.isNaN(endAtMs)
-      ? Date.now() + data.seconds_remaining * 1000
-      : Date.now() + (endAtMs - serverNowMs);
+      ? performance.now() + data.seconds_remaining * 1000
+      : performance.now() + (endAtMs - serverNowMs);
 
     setTimerData(data);
     setTimerDeadlineMs(deadlineMs);
     setRemainingSeconds(
-      Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)),
+      Math.max(0, Math.ceil((deadlineMs - performance.now()) / 1000)),
     );
   }, []);
 
@@ -220,7 +220,7 @@ export function ExamAccessControlView({
 
     const updateCountdown = () => {
       setRemainingSeconds(
-        Math.max(0, Math.ceil((timerDeadlineMs - Date.now()) / 1000)),
+        Math.max(0, Math.ceil((timerDeadlineMs - performance.now()) / 1000)),
       );
     };
 
@@ -287,16 +287,17 @@ export function ExamAccessControlView({
   // Descarta respuestas de búsquedas anteriores si ya se lanzó otra.
   const requestId = useRef(0);
 
-  const examStatus = getExamStatus(exam);
+  const examStatus = remainingSeconds === 0 ? 'FINALIZADO' : 'EN_CURSO';
 
-  // Lista de estudiantes del grupo: solo sirve para sugerir mientras se escribe.
+  // Lista de estudiantes de los grupos que participan en el examen.
   useEffect(() => {
     let isMounted = true;
 
-    courseService
-      .getEnrolledStudents(exam.course_group_id)
-      .then((items) => {
-        if (isMounted) setStudents(items);
+    const groupIds = exam.student_group_ids ?? [exam.course_group_id];
+    Promise.all(groupIds.map((id) => courseService.getEnrolledStudents(String(id))))
+      .then((groups) => {
+        const byId = new Map(groups.flat().map((student) => [student.userId, student]));
+        if (isMounted) setStudents([...byId.values()]);
       })
       .catch(() => {
         /* Sin sugerencias: se puede buscar igual escribiendo SIS o CI completo. */
@@ -305,7 +306,7 @@ export function ExamAccessControlView({
     return () => {
       isMounted = false;
     };
-  }, [exam.course_group_id]);
+  }, [exam.course_group_id, exam.student_group_ids]);
 
   const suggestions = useMemo(() => {
     const text = normalizeText(query);

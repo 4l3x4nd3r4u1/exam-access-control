@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -12,6 +13,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 class Exam extends Model
 {
     use HasFactory;
+
+    public const TIMEZONE = 'America/La_Paz';
 
     protected $table = 'examen';
 
@@ -82,6 +85,50 @@ class Exam extends Model
     public function invitations(): HasMany
     {
         return $this->hasMany(ExamInvitation::class, 'examen_id');
+    }
+
+    public function acceptedInvitations(): HasMany
+    {
+        return $this->invitations()->where('estado', 'ACEPTADO');
+    }
+
+    public function isControlTeacher(int $userId): bool
+    {
+        return (int) $this->courseGroup?->docente_id === $userId
+            || $this->acceptedInvitations->contains(
+                fn (ExamInvitation $invitation) => (int) $invitation->docente_invitado_id === $userId,
+            );
+    }
+
+    public function canOperateControlPoint(int $userId): bool
+    {
+        return $this->isControlTeacher($userId)
+            || $this->examRooms()->assignedToAssistant($userId)->exists();
+    }
+
+    /** @return list<int> */
+    public function participatingGroupIds(): array
+    {
+        $ids = [$this->materia_grupo_id, ...($this->materia_grupo_ids ?? [])];
+        foreach ($this->acceptedInvitations as $invitation) {
+            $shared = json_decode((string) $invitation->materia_grupo_ids, true);
+            $ids[] = $invitation->materia_grupo_id;
+            if (is_array($shared)) {
+                array_push($ids, ...array_values($shared));
+            }
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
+    }
+
+    /** @return array{CarbonImmutable, CarbonImmutable} */
+    public function controlPointWindow(): array
+    {
+        $date = $this->fecha->format('Y-m-d');
+        $start = CarbonImmutable::parse($date.' '.$this->hora_inicio, self::TIMEZONE);
+        $end = CarbonImmutable::parse($date.' '.$this->hora_fin, self::TIMEZONE);
+
+        return [$start, $end->lessThanOrEqualTo($start) ? $end->addDay() : $end];
     }
 
     public function auditLogs(): HasMany

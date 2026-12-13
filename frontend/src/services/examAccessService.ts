@@ -1,7 +1,6 @@
 import { apiRequest } from './apiClient';
 
 import type {
-  ControlExam,
   ControlExamsResponse,
   ControlPointSessionResponse,
   DuringExamResponse,
@@ -20,9 +19,8 @@ function jsonPost(body: unknown): RequestInit {
 
 export const examAccessService = {
   /** Todos los exámenes; `can_interact` marca las aulas que el usuario controla. */
-  async getExams(): Promise<ControlExam[]> {
-    const response = await apiRequest<ControlExamsResponse>('/exams');
-    return Array.isArray(response.data) ? response.data : [];
+  getExams(): Promise<ControlExamsResponse> {
+    return apiRequest<ControlExamsResponse>('/exams');
   },
 
   claimControlPoint(

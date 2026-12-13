@@ -11,8 +11,6 @@ use Illuminate\Support\Facades\DB;
 
 class ExamControlPointSessionController extends Controller
 {
-    private const TIMEZONE = 'America/La_Paz';
-
     public function claim(int $examId, int $roomId): JsonResponse
     {
         $user = auth()->user();
@@ -33,7 +31,7 @@ class ExamControlPointSessionController extends Controller
             ], 404);
         }
 
-        if (!$this->userCanOperateExam($exam, (int) $user->id)) {
+        if (!$exam->canOperateControlPoint((int) $user->id)) {
             return response()->json([
                 'success' => false,
                 'message' => 'No tiene autorización para operar puntos de control en este examen.',
@@ -67,9 +65,6 @@ class ExamControlPointSessionController extends Controller
                     'message' => 'El aula no pertenece a este examen.',
                 ];
             }
-
-            $isExamTeacher = (int) ($exam->courseGroup?->docente_id ?? 0)
-                === (int) $user->id;
 
             $activeUserSession = ExamControlPointSession::query()
                 ->where('examen_id', $exam->id)
@@ -233,42 +228,14 @@ class ExamControlPointSessionController extends Controller
         ]);
     }
 
-    private function userCanOperateExam(Exam $exam, int $userId): bool
-    {
-        if ((int) ($exam->courseGroup?->docente_id ?? 0) === $userId) {
-            return true;
-        }
-
-        return ExamRoom::query()
-            ->where('examen_id', $exam->id)
-            ->assignedToAssistant($userId)
-            ->exists();
-    }
-
     private function isExamInProgress(Exam $exam): bool
     {
         if (!$exam->fecha || !$exam->hora_inicio || !$exam->hora_fin) {
             return false;
         }
 
-        $date = $exam->fecha instanceof \DateTimeInterface
-            ? $exam->fecha->format('Y-m-d')
-            : (string) $exam->fecha;
-
-        $start = CarbonImmutable::parse(
-            $date . ' ' . $exam->hora_inicio,
-            self::TIMEZONE
-        );
-        $end = CarbonImmutable::parse(
-            $date . ' ' . $exam->hora_fin,
-            self::TIMEZONE
-        );
-
-        if ($end->lessThanOrEqualTo($start)) {
-            $end = $end->addDay();
-        }
-
-        $now = CarbonImmutable::now(self::TIMEZONE);
+        [$start, $end] = $exam->controlPointWindow();
+        $now = CarbonImmutable::now(Exam::TIMEZONE);
 
         return $now->greaterThanOrEqualTo($start) && $now->lessThan($end);
     }

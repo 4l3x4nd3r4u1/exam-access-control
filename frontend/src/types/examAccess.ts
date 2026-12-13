@@ -28,6 +28,9 @@ export interface ControlExam {
   date: string;
   start_time: string;
   end_time: string;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  student_group_ids?: number[];
   general_rules: string[];
   rooms: ControlExamRoom[];
   /** The authenticated user can operate any control point in this exam. */
@@ -37,6 +40,7 @@ export interface ControlExam {
 export interface ControlExamsResponse {
   success: boolean;
   data: ControlExam[];
+  server_now: string;
   message: string;
 }
 

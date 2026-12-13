@@ -7,6 +7,7 @@ class AllExamSummary
     /**
      * @param list<AllExamRoomSummary> $rooms
      * @param list<string> $generalRules
+     * @param list<int> $studentGroupIds
      */
     public function __construct(
         public readonly string $examId,
@@ -21,6 +22,9 @@ class AllExamSummary
         public readonly array $generalRules = [],
         /** Whether the authenticated user can operate a control point in this exam. */
         public readonly bool $canInteract = false,
+        public readonly ?string $startsAt = null,
+        public readonly ?string $endsAt = null,
+        public readonly array $studentGroupIds = [],
     ) {}
 
     public function toArray(): array
@@ -34,6 +38,9 @@ class AllExamSummary
             'date' => $this->date,
             'start_time' => $this->startTime,
             'end_time' => $this->endTime,
+            'starts_at' => $this->startsAt,
+            'ends_at' => $this->endsAt,
+            'student_group_ids' => $this->studentGroupIds,
             'can_interact' => $this->canInteract,
             'rooms' => array_map(
                 fn(AllExamRoomSummary $room) => $room->toArray(),
