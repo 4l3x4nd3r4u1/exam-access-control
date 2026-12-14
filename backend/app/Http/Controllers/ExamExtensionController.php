@@ -226,6 +226,9 @@ class ExamExtensionController extends Controller
 
         return [
             'exam_id' => (int) $exam->id,
+            'student_group_ids' => $exam->canOperateControlPoint($userId)
+                ? $exam->participatingGroupIds()
+                : [],
             'server_now' => $now->toIso8601String(),
             'end_at' => $end->toIso8601String(),
             'seconds_remaining' => $remainingSeconds,
