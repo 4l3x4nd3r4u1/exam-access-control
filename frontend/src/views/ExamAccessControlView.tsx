@@ -289,24 +289,36 @@ export function ExamAccessControlView({
 
   const examStatus = remainingSeconds === 0 ? 'FINALIZADO' : 'EN_CURSO';
 
-  // Lista de estudiantes de los grupos que participan en el examen.
+  // La aceptación puede ocurrir después de abrir el punto de control.
+  const groupKey = (timerData?.student_group_ids ?? exam.student_group_ids ?? [exam.course_group_id])
+    .join(',');
   useEffect(() => {
     let isMounted = true;
 
-    const groupIds = exam.student_group_ids ?? [exam.course_group_id];
-    Promise.all(groupIds.map((id) => courseService.getEnrolledStudents(String(id))))
-      .then((groups) => {
-        const byId = new Map(groups.flat().map((student) => [student.userId, student]));
-        if (isMounted) setStudents([...byId.values()]);
-      })
-      .catch(() => {
-        /* Sin sugerencias: se puede buscar igual escribiendo SIS o CI completo. */
+    const groupIds = groupKey ? groupKey.split(',') : [];
+    const loaded = new Map<string, EnrolledStudent[]>();
+    let retry: number | undefined;
+
+    const loadStudents = async () => {
+      const missing = groupIds.filter((id) => !loaded.has(id));
+      const results = await Promise.allSettled(missing.map((id) => courseService.getEnrolledStudents(id)));
+      if (!isMounted) return;
+
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') loaded.set(missing[index], result.value);
       });
+      const roster = groupIds.flatMap((id) => loaded.get(id) ?? []);
+      setStudents([...new Map(roster.map((student) => [student.userId, student])).values()]);
+      if (loaded.size < groupIds.length) retry = window.setTimeout(loadStudents, 5000);
+    };
+
+    void loadStudents();
 
     return () => {
       isMounted = false;
+      window.clearTimeout(retry);
     };
-  }, [exam.course_group_id, exam.student_group_ids]);
+  }, [groupKey]);
 
   const suggestions = useMemo(() => {
     const text = normalizeText(query);

@@ -229,6 +229,65 @@ class ExamInvitationTest extends TestCase
         $this->postJson("{$base}/extend", ['minutes' => 5])->assertCreated();
     }
 
+    public function test_open_points_refresh_guest_groups_for_owner_and_assistant_after_acceptance(): void
+    {
+        Mail::fake();
+        $this->travelTo(CarbonImmutable::parse($this->exam->fecha->format('Y-m-d').' 09:05:00', Exam::TIMEZONE));
+        $assistant = User::where('email', 'luis.herrera@umss.edu.bo')->firstOrFail();
+        $room = Room::create(['nombre' => 'Control compartido', 'capacidad' => 30]);
+        ExamRoom::create([
+            'examen_id' => $this->exam->id,
+            'aula_id' => $room->id,
+            'auxiliar_id' => $assistant->id,
+            'cupo_asignado' => 30,
+        ]);
+        $base = "/api/exams/{$this->exam->id}";
+        $groupIds = [$this->courseGroup->id];
+        $operators = [$this->owner, $assistant];
+        foreach ($operators as $operator) {
+            $this->withHeaders($this->headersFor($operator))
+                ->postJson("{$base}/control-points/{$room->id}/claim")->assertCreated();
+            $this->getJson("{$base}/control-point-timer")->assertOk()
+                ->assertJsonPath('data.student_group_ids', $groupIds);
+        }
+
+        $students = [];
+        foreach ([1, 2] as $number) {
+            $group = CourseGroup::create([
+                'materia_id' => $this->courseGroup->materia_id,
+                'grupo' => "Compartido-{$number}",
+                'gestion' => $this->courseGroup->gestion,
+                'docente_id' => $this->invitee->id,
+                'activo' => true,
+            ]);
+            $groupIds[] = $group->id;
+            $students[] = $this->enrollStudent($group, 99002300 + $number);
+        }
+        $invitation = $this->withHeaders($this->headersFor($this->owner))
+            ->postJson("{$base}/invitations", [
+                'invitedTeacherId' => $this->invitee->id,
+                'message' => 'Comparte tus dos grupos.',
+            ])->assertCreated()->json('data.invitation_id');
+        $this->withHeaders($this->headersFor($this->invitee))
+            ->postJson("/api/shared-exams/invitations/{$invitation}/accept", [
+                'course_group_ids' => array_slice($groupIds, 1),
+            ])->assertOk();
+
+        foreach ($operators as $index => $operator) {
+            $this->withHeaders($this->headersFor($operator))
+                ->getJson("{$base}/control-point-timer")->assertOk()
+                ->assertJsonPath('data.student_group_ids', $groupIds);
+            $student = $students[$index];
+            $payload = ['exam_id' => $this->exam->id, 'identifier' => (string) $student->codigo_sis];
+            $this->postJson('/api/exam-access/check', $payload + ['room_id' => $room->id])
+                ->assertOk()->assertJsonPath('data.access.result', 'HABILITADO');
+            $this->postJson('/api/exam-access/observations', $payload + ['observation' => 'Verificado'])
+                ->assertSuccessful();
+            $this->postJson('/api/exam-access/during-exam/check', $payload)->assertOk()
+                ->assertJsonPath('data.exam_student.observations', 'Verificado');
+        }
+    }
+
     private function enrollStudent(CourseGroup $group, int $sis): Student
     {
         $user = User::create([

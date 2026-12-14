@@ -65,6 +65,7 @@ export interface ControlPointSessionResponse {
 
 export interface ExamTimerData {
   exam_id: number;
+  student_group_ids: number[];
   server_now: string;
   end_at: string;
   seconds_remaining: number;
